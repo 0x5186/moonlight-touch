@@ -189,7 +189,7 @@ static float L3_Y;
     return @{@"A":_aButton,@"B":_bButton,@"X":_xButton,@"Y":_yButton,
       @"Up":_upButton,@"Down":_downButton,@"Left":_leftButton,@"Right":_rightButton,
       @"Start":_startButton,@"Select":_selectButton,@"LB":_l1Button,@"RB":_r1Button,
-      @"LT":_l2Button,@"RT":_r2Button,@"L3":_l3Button,@"R3":_r3Button};
+      @"LT":_l2Button,@"RT":_r2Button,@"L3":_l3Button,@"R3":_r3Button,@"LS":_leftStickBackground};
 }
 - (void)applyHUDLayout {
     NSDictionary *saved = [[NSUserDefaults standardUserDefaults] dictionaryForKey:@"MoonlightTouchHUD1"];
@@ -203,6 +203,14 @@ static float L3_Y;
         if (!entry || !layer.superlayer) continue;
         layer.bounds = CGRectMake(0,0,[entry[@"w"] doubleValue]*size.width,[entry[@"h"] doubleValue]*size.height);
         layer.position = CGPointMake([entry[@"x"] doubleValue]*size.width,[entry[@"y"] doubleValue]*size.height);
+    }
+    if (_leftStickBackground.superlayer) {
+        UIImage *outer = [UIImage imageNamed:@"StickOuter"];
+        UIImage *inner = [UIImage imageNamed:@"StickInner"];
+        CGFloat scale = _leftStickBackground.bounds.size.width / MAX(1, outer.size.width);
+        _leftStick.bounds = CGRectMake(0,0,inner.size.width*scale,inner.size.height*scale);
+        _leftStick.position = _leftStickBackground.position;
+        _leftStick.opacity = _leftStickBackground.opacity;
     }
     [CATransaction commit];
 }
@@ -231,7 +239,7 @@ static float L3_Y;
     UIView *bar = [[UIView alloc] initWithFrame:CGRectMake(size.width/2-180, 8, 360, 76)]; bar.backgroundColor = UIColor.darkGrayColor; [_hudEditor addSubview:bar];
     NSArray *titles = @[@"Save",@"Cancel",@"Reset"]; NSArray *actions = @[@"hudSave",@"hudCancel",@"hudReset"];
     for (NSInteger i=0;i<3;i++) { UIButton *b=[UIButton buttonWithType:UIButtonTypeSystem]; b.frame=CGRectMake(i*120,0,120,32); [b setTitle:titles[i] forState:UIControlStateNormal]; [b setTitleColor:UIColor.whiteColor forState:UIControlStateNormal]; [b addTarget:self action:NSSelectorFromString(actions[i]) forControlEvents:UIControlEventTouchUpInside]; [bar addSubview:b]; }
-    _hudSize=[[UISlider alloc] initWithFrame:CGRectMake(45,35,125,35)]; _hudSize.minimumValue=24; _hudSize.maximumValue=150; _hudSize.accessibilityLabel=@"Size";
+    _hudSize=[[UISlider alloc] initWithFrame:CGRectMake(45,35,125,35)]; _hudSize.minimumValue=24; _hudSize.maximumValue=240; _hudSize.accessibilityLabel=@"Size";
     _hudOpacity=[[UISlider alloc] initWithFrame:CGRectMake(225,35,125,35)]; _hudOpacity.minimumValue=0.05; _hudOpacity.maximumValue=1; _hudOpacity.accessibilityLabel=@"Opacity";
     for (UISlider *slider in @[_hudSize,_hudOpacity]) { [bar addSubview:slider]; [slider addTarget:self action:@selector(hudAdjust:) forControlEvents:UIControlEventValueChanged]; slider.enabled=NO; }
     for (NSInteger i=0;i<2;i++) { UILabel *label=[[UILabel alloc] initWithFrame:CGRectMake(i*180+4,35,43,35)]; label.text=i?@"Alpha":@"Size"; label.font=[UIFont systemFontOfSize:11]; label.textColor=UIColor.whiteColor; [bar addSubview:label]; }
@@ -639,10 +647,11 @@ static float L3_Y;
 - (BOOL) handleTouchMovedEvent:touches {
     BOOL updated = false;
     BOOL buttonTouch = false;
-    float lsMaxX = LS_CENTER_X + STICK_OUTER_SIZE / 2;
-    float lsMaxY = LS_CENTER_Y + STICK_OUTER_SIZE / 2;
-    float lsMinX = LS_CENTER_X - STICK_OUTER_SIZE / 2;
-    float lsMinY = LS_CENTER_Y - STICK_OUTER_SIZE / 2;
+    CGPoint lsCenter = _leftStickBackground.position;
+    float rx = MAX(1, _leftStickBackground.bounds.size.width / 2);
+    float ry = MAX(1, _leftStickBackground.bounds.size.height / 2);
+    float lsMaxX = lsCenter.x + rx, lsMinX = lsCenter.x - rx;
+    float lsMaxY = lsCenter.y + ry, lsMinY = lsCenter.y - ry;
     
     for (UITouch* touch in touches) {
         CGPoint touchLocation = [touch locationInView:_view];
@@ -654,10 +663,12 @@ static float L3_Y;
             if (yLoc > lsMaxY) yLoc = lsMaxY;
             if (yLoc < lsMinY) yLoc = lsMinY;
             
-            _leftStick.frame = CGRectMake(xLoc - STICK_INNER_SIZE / 2, yLoc - STICK_INNER_SIZE / 2, STICK_INNER_SIZE, STICK_INNER_SIZE);
+            [CATransaction begin]; [CATransaction setDisableActions:YES];
+            _leftStick.position = CGPointMake(xLoc,yLoc);
+            [CATransaction commit];
             
-            float xStickVal = (xLoc - LS_CENTER_X) / (lsMaxX - LS_CENTER_X);
-            float yStickVal = (yLoc - LS_CENTER_Y) / (lsMaxY - LS_CENTER_Y);
+            float xStickVal = (xLoc - lsCenter.x) / rx;
+            float yStickVal = (yLoc - lsCenter.y) / ry;
             
             if (fabsf(xStickVal) < STICK_DEAD_ZONE) xStickVal = 0;
             if (fabsf(yStickVal) < STICK_DEAD_ZONE) yStickVal = 0;
@@ -793,6 +804,11 @@ static float L3_Y;
         } else if (_l2Button.superlayer != nil && [_l2Button.presentationLayer hitTest:touchLocation]) {
             [_controllerSupport updateLeftTrigger:_controller left:0xFF];
             _l2Touch = touch;
+            if (_level == OnScreenControlsLevelFull && _rsTouch == nil) {
+                _rsAnchor = touchLocation;
+                _rsTouch = touch;
+                [_controllerSupport updateRightStick:_controller x:0 y:0];
+            }
             updated = true;
         } else if (_r2Button.superlayer != nil && [_r2Button.presentationLayer hitTest:touchLocation]) {
             [_controllerSupport updateRightTrigger:_controller right:0xFF];
@@ -820,7 +836,7 @@ static float L3_Y;
             r3Set = !r3Set;
             _r3Touch = touch;
             updated = true;
-        } else if (_leftStick.superlayer != nil && [_leftStick.presentationLayer hitTest:touchLocation]) {
+        } else if (_leftStickBackground.superlayer != nil && _lsTouch == nil && CGRectContainsPoint(_leftStickBackground.frame, touchLocation)) {
             if (l3TouchStart != nil) {
                 // Find elapsed time and convert to milliseconds
                 // Use (-) modifier to conversion since receiver is earlier than now
@@ -836,6 +852,8 @@ static float L3_Y;
                    touchLocation.x >= CGRectGetMidX(_view.bounds)) {
             _rsAnchor = touchLocation;
             _rsTouch = touch;
+            [_controllerSupport updateRightStick:_controller x:0 y:0];
+            updated = true;
             stickTouch = true;
         }
         if (!updated && !stickTouch && [self isInDeadZone:touch]) {
@@ -893,13 +911,19 @@ static float L3_Y;
         } else if (touch == _l2Touch) {
             [_controllerSupport updateLeftTrigger:_controller left:0];
             _l2Touch = nil;
+            if (_rsTouch == touch) {
+                [_controllerSupport updateRightStick:_controller x:0 y:0];
+                _rsTouch = nil;
+            }
             updated = true;
         } else if (touch == _r2Touch) {
             [_controllerSupport updateRightTrigger:_controller right:0];
             _r2Touch = nil;
             updated = true;
         } else if (touch == _lsTouch) {
-            _leftStick.frame = CGRectMake(LS_CENTER_X - STICK_INNER_SIZE / 2, LS_CENTER_Y - STICK_INNER_SIZE / 2, STICK_INNER_SIZE, STICK_INNER_SIZE);
+            [CATransaction begin]; [CATransaction setDisableActions:YES];
+            _leftStick.position = _leftStickBackground.position;
+            [CATransaction commit];
             [_controllerSupport updateLeftStick:_controller x:0 y:0];
             [_controllerSupport clearButtonFlag:_controller flags:LS_CLK_FLAG];
             l3TouchStart = [NSDate date];
