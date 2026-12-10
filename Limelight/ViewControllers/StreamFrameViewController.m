@@ -143,7 +143,7 @@
 #if TARGET_OS_TV
     [_tipLabel setText:@"Tip: Tap the Play/Pause button on the Apple TV Remote to disconnect from your PC"];
 #else
-    [_tipLabel setText:@"Tip: Swipe from the left edge to disconnect from your PC"];
+    [_tipLabel setText:@"Tip: Swipe from the left edge to open the streaming menu"];
 #endif
     
     [_tipLabel sizeToFit];
@@ -362,9 +362,21 @@
 }
 
 - (void)edgeSwiped {
-    Log(LOG_I, @"User swiped to end stream");
-    
+#if !TARGET_OS_TV
+    if (_exitSwipeRecognizer.state != UIGestureRecognizerStateEnded || self.presentedViewController != nil) {
+        return;
+    }
+    UIAlertController *menu = [UIAlertController alertControllerWithTitle:@"Moonlight Touch"
+        message:@"Streaming continues while this menu is open."
+        preferredStyle:UIAlertControllerStyleAlert];
+    [menu addAction:[UIAlertAction actionWithTitle:@"Resume Game" style:UIAlertActionStyleCancel handler:nil]];
+    [menu addAction:[UIAlertAction actionWithTitle:@"Disconnect" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action) {
+        [self returnToMainFrame];
+    }]];
+    [self presentViewController:menu animated:YES completion:nil];
+#else
     [self returnToMainFrame];
+#endif
 }
 
 - (void) connectionStarted {
