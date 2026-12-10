@@ -44,6 +44,7 @@
     UITouch* _dpadTouch;
     UITouch* _lsTouch;
     UITouch* _rsTouch;
+    CGPoint _rsAnchor;
     UITouch* _startTouch;
     UITouch* _selectTouch;
     UITouch* _r1Touch;
@@ -54,7 +55,6 @@
     UITouch* _l3Touch;
     
     NSDate* l3TouchStart;
-    NSDate* r3TouchStart;
     
     BOOL l3Set;
     BOOL r3Set;
@@ -493,6 +493,8 @@ static float L3_Y;
     _rightStick.frame = CGRectMake(RS_CENTER_X - rightStickImage.size.width / 2, RS_CENTER_Y - rightStickImage.size.height / 2, rightStickImage.size.width, rightStickImage.size.height);
     _rightStick.contents = (id) rightStickImage.CGImage;
     [_view.layer addSublayer:_rightStick];
+    _rightStick.hidden = YES;
+    _rightStickBackground.hidden = YES;
     
     STICK_INNER_SIZE = rightStickImage.size.width;
     STICK_OUTER_SIZE = rightStickBgImage.size.width;
@@ -555,10 +557,6 @@ static float L3_Y;
 - (BOOL) handleTouchMovedEvent:touches {
     BOOL updated = false;
     BOOL buttonTouch = false;
-    float rsMaxX = RS_CENTER_X + STICK_OUTER_SIZE / 2;
-    float rsMaxY = RS_CENTER_Y + STICK_OUTER_SIZE / 2;
-    float rsMinX = RS_CENTER_X - STICK_OUTER_SIZE / 2;
-    float rsMinY = RS_CENTER_Y - STICK_OUTER_SIZE / 2;
     float lsMaxX = LS_CENTER_X + STICK_OUTER_SIZE / 2;
     float lsMaxY = LS_CENTER_Y + STICK_OUTER_SIZE / 2;
     float lsMinX = LS_CENTER_X - STICK_OUTER_SIZE / 2;
@@ -586,16 +584,15 @@ static float L3_Y;
             
             updated = true;
         } else if (touch == _rsTouch) {
-            if (xLoc > rsMaxX) xLoc = rsMaxX;
-            if (xLoc < rsMinX) xLoc = rsMinX;
-            if (yLoc > rsMaxY) yLoc = rsMaxY;
-            if (yLoc < rsMinY) yLoc = rsMinY;
-            
-            _rightStick.frame = CGRectMake(xLoc - STICK_INNER_SIZE / 2, yLoc - STICK_INNER_SIZE / 2, STICK_INNER_SIZE, STICK_INNER_SIZE);
-            
-            float xStickVal = (xLoc - RS_CENTER_X) / (rsMaxX - RS_CENTER_X);
-            float yStickVal = (yLoc - RS_CENTER_Y) / (rsMaxY - RS_CENTER_Y);
-            
+            float radius = fmaxf(STICK_OUTER_SIZE / 2, 1.0f);
+            float xStickVal = (xLoc - _rsAnchor.x) / radius;
+            float yStickVal = (yLoc - _rsAnchor.y) / radius;
+            float magnitude = hypotf(xStickVal, yStickVal);
+            if (magnitude > 1.0f) {
+                xStickVal /= magnitude;
+                yStickVal /= magnitude;
+            }
+
             if (fabsf(xStickVal) < STICK_DEAD_ZONE) xStickVal = 0;
             if (fabsf(yStickVal) < STICK_DEAD_ZONE) yStickVal = 0;
             
@@ -753,16 +750,9 @@ static float L3_Y;
             }
             _lsTouch = touch;
             stickTouch = true;
-        } else if (_rightStick.superlayer != nil && [_rightStick.presentationLayer hitTest:touchLocation]) {
-            if (r3TouchStart != nil) {
-                // Find elapsed time and convert to milliseconds
-                // Use (-) modifier to conversion since receiver is earlier than now
-                double r3TouchTime = [r3TouchStart timeIntervalSinceNow] * -1000.0;
-                if (r3TouchTime < STICK_CLICK_RATE) {
-                    [_controllerSupport setButtonFlag:_controller flags:RS_CLK_FLAG];
-                    updated = true;
-                }
-            }
+        } else if (_rightStick.superlayer != nil && _rsTouch == nil &&
+                   touchLocation.x >= CGRectGetMidX(_view.bounds)) {
+            _rsAnchor = touchLocation;
             _rsTouch = touch;
             stickTouch = true;
         }
@@ -837,7 +827,6 @@ static float L3_Y;
             _rightStick.frame = CGRectMake(RS_CENTER_X - STICK_INNER_SIZE / 2, RS_CENTER_Y - STICK_INNER_SIZE / 2, STICK_INNER_SIZE, STICK_INNER_SIZE);
             [_controllerSupport updateRightStick:_controller x:0 y:0];
             [_controllerSupport clearButtonFlag:_controller flags:RS_CLK_FLAG];
-            r3TouchStart = [NSDate date];
             _rsTouch = nil;
             updated = true;
         }
