@@ -161,6 +161,12 @@ static const double X1_MOUSE_SPEED_DIVISOR = 2.5;
     }
 }
 
+- (void) beginHUDEditing {
+#if !TARGET_OS_TV
+    [onScreenControls beginHUDEditing];
+#endif
+}
+
 - (void) showOnScreenControls {
 #if !TARGET_OS_TV
     [onScreenControls show];
@@ -615,6 +621,7 @@ static const double X1_MOUSE_SPEED_DIVISOR = 2.5;
 }
 
 - (void)touchesCancelled:(NSSet *)touches withEvent:(UIEvent *)event {
+    [onScreenControls handleTouchUpEvent:touches];
     [touchHandler touchesCancelled:touches withEvent:event];
     [self handleMouseButtonEvent:BUTTON_ACTION_RELEASE
                       forTouches:touches

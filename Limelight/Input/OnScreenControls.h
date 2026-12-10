@@ -33,4 +33,5 @@ typedef NS_ENUM(NSInteger, OnScreenControlsLevel) {
 - (OnScreenControlsLevel) getLevel;
 - (void) show;
 
+- (void) beginHUDEditing;
 @end

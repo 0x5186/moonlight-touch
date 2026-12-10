@@ -370,6 +370,11 @@
         message:@"Streaming continues while this menu is open."
         preferredStyle:UIAlertControllerStyleAlert];
     [menu addAction:[UIAlertAction actionWithTitle:@"Resume Game" style:UIAlertActionStyleCancel handler:nil]];
+    if ([_streamView getCurrentOscState] == OnScreenControlsLevelFull) {
+        [menu addAction:[UIAlertAction actionWithTitle:@"Edit HUD" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+            [self->_streamView beginHUDEditing];
+        }]];
+    }
     [menu addAction:[UIAlertAction actionWithTitle:@"Disconnect" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action) {
         [self returnToMainFrame];
     }]];

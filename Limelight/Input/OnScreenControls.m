@@ -69,6 +69,12 @@
     Controller *_controller;
     NSMutableArray* _deadTouches;
     BOOL _swapABXY;
+    UIView *_hudEditor;
+    NSMutableDictionary *_hudDraft;
+    NSString *_hudSelected;
+    UISlider *_hudSize;
+    UISlider *_hudOpacity;
+    NSMutableDictionary *_hudPreviews;
 }
 
 static const float EDGE_WIDTH = .05;
@@ -178,6 +184,81 @@ static float L3_Y;
     return _level;
 }
 
+
+- (NSDictionary *)hudButtons {
+    return @{@"A":_aButton,@"B":_bButton,@"X":_xButton,@"Y":_yButton,
+      @"Up":_upButton,@"Down":_downButton,@"Left":_leftButton,@"Right":_rightButton,
+      @"Start":_startButton,@"Select":_selectButton,@"LB":_l1Button,@"RB":_r1Button,
+      @"LT":_l2Button,@"RT":_r2Button,@"L3":_l3Button,@"R3":_r3Button};
+}
+- (void)applyHUDLayout {
+    NSDictionary *saved = [[NSUserDefaults standardUserDefaults] dictionaryForKey:@"MoonlightTouchHUD1"];
+    CGSize size = _view.bounds.size;
+    if (size.width <= 0 || size.height <= 0) return;
+    NSDictionary *buttons = [self hudButtons];
+    [CATransaction begin]; [CATransaction setDisableActions:YES];
+    for (NSString *key in buttons) {
+        CALayer *layer = buttons[key]; NSDictionary *entry = saved[key];
+        layer.opacity = entry ? [entry[@"opacity"] floatValue] : 1;
+        if (!entry || !layer.superlayer) continue;
+        layer.bounds = CGRectMake(0,0,[entry[@"w"] doubleValue]*size.width,[entry[@"h"] doubleValue]*size.height);
+        layer.position = CGPointMake([entry[@"x"] doubleValue]*size.width,[entry[@"y"] doubleValue]*size.height);
+    }
+    [CATransaction commit];
+}
+- (void)beginHUDEditing {
+    if (_hudEditor || _level != OnScreenControlsLevelFull) return;
+    NSMutableSet *active = [NSMutableSet set];
+    for (id touch in @[_aTouch ?: NSNull.null,_bTouch ?: NSNull.null,_xTouch ?: NSNull.null,_yTouch ?: NSNull.null,_dpadTouch ?: NSNull.null,_lsTouch ?: NSNull.null,_rsTouch ?: NSNull.null,_startTouch ?: NSNull.null,_selectTouch ?: NSNull.null,_l1Touch ?: NSNull.null,_r1Touch ?: NSNull.null,_l2Touch ?: NSNull.null,_r2Touch ?: NSNull.null,_l3Touch ?: NSNull.null,_r3Touch ?: NSNull.null]) if (touch != NSNull.null) [active addObject:touch];
+    [self handleTouchUpEvent:active];
+    _hudDraft = [NSMutableDictionary dictionary]; _hudPreviews = [NSMutableDictionary dictionary];
+    _hudEditor = [[UIView alloc] initWithFrame:_view.bounds];
+    _hudEditor.backgroundColor = [UIColor colorWithWhite:0 alpha:0.65];
+    [_view addSubview:_hudEditor];
+    CGSize size = _hudEditor.bounds.size;
+    NSDictionary *buttons = [self hudButtons];
+    for (NSString *key in buttons) {
+        CALayer *layer = buttons[key]; if (!layer.superlayer) continue;
+        UIButton *b = [UIButton buttonWithType:UIButtonTypeSystem];
+        b.frame = layer.frame; b.accessibilityIdentifier = key;
+        [b setTitle:key forState:UIControlStateNormal]; [b setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
+        b.backgroundColor = [UIColor colorWithWhite:0.3 alpha:0.8]; b.layer.borderWidth = 1; b.layer.borderColor = UIColor.whiteColor.CGColor;
+        [b addTarget:self action:@selector(hudSelect:) forControlEvents:UIControlEventTouchUpInside];
+        [b addGestureRecognizer:[[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(hudDrag:)]];
+        [_hudEditor addSubview:b]; _hudPreviews[key] = b;
+        _hudDraft[key] = [@{@"x":@(b.center.x/size.width),@"y":@(b.center.y/size.height),@"w":@(b.bounds.size.width/size.width),@"h":@(b.bounds.size.height/size.height),@"opacity":@(layer.opacity)} mutableCopy];
+    }
+    UIView *bar = [[UIView alloc] initWithFrame:CGRectMake(size.width/2-180, 8, 360, 76)]; bar.backgroundColor = UIColor.darkGrayColor; [_hudEditor addSubview:bar];
+    NSArray *titles = @[@"Save",@"Cancel",@"Reset"]; NSArray *actions = @[@"hudSave",@"hudCancel",@"hudReset"];
+    for (NSInteger i=0;i<3;i++) { UIButton *b=[UIButton buttonWithType:UIButtonTypeSystem]; b.frame=CGRectMake(i*120,0,120,32); [b setTitle:titles[i] forState:UIControlStateNormal]; [b setTitleColor:UIColor.whiteColor forState:UIControlStateNormal]; [b addTarget:self action:NSSelectorFromString(actions[i]) forControlEvents:UIControlEventTouchUpInside]; [bar addSubview:b]; }
+    _hudSize=[[UISlider alloc] initWithFrame:CGRectMake(45,35,125,35)]; _hudSize.minimumValue=24; _hudSize.maximumValue=150; _hudSize.accessibilityLabel=@"Size";
+    _hudOpacity=[[UISlider alloc] initWithFrame:CGRectMake(225,35,125,35)]; _hudOpacity.minimumValue=0.05; _hudOpacity.maximumValue=1; _hudOpacity.accessibilityLabel=@"Opacity";
+    for (UISlider *slider in @[_hudSize,_hudOpacity]) { [bar addSubview:slider]; [slider addTarget:self action:@selector(hudAdjust:) forControlEvents:UIControlEventValueChanged]; slider.enabled=NO; }
+    for (NSInteger i=0;i<2;i++) { UILabel *label=[[UILabel alloc] initWithFrame:CGRectMake(i*180+4,35,43,35)]; label.text=i?@"Alpha":@"Size"; label.font=[UIFont systemFontOfSize:11]; label.textColor=UIColor.whiteColor; [bar addSubview:label]; }
+}
+- (void)hudSelect:(UIButton *)b {
+    _hudSelected=b.accessibilityIdentifier; _hudSize.enabled=YES; _hudOpacity.enabled=YES;
+    _hudSize.value=b.bounds.size.width; _hudOpacity.value=[_hudDraft[_hudSelected][@"opacity"] floatValue];
+    for (UIButton *preview in _hudPreviews.allValues) preview.layer.borderColor=(preview==b?UIColor.cyanColor:UIColor.whiteColor).CGColor;
+}
+- (void)hudRecord:(UIButton *)b {
+    CGSize s=_hudEditor.bounds.size; NSMutableDictionary *e=_hudDraft[b.accessibilityIdentifier];
+    e[@"x"]=@(b.center.x/s.width); e[@"y"]=@(b.center.y/s.height); e[@"w"]=@(b.bounds.size.width/s.width); e[@"h"]=@(b.bounds.size.height/s.height);
+}
+- (void)hudDrag:(UIPanGestureRecognizer *)g {
+    UIButton *b=(UIButton *)g.view; [self hudSelect:b]; CGPoint d=[g translationInView:_hudEditor]; CGSize s=_hudEditor.bounds.size;
+    b.center=CGPointMake(MAX(b.bounds.size.width/2,MIN(s.width-b.bounds.size.width/2,b.center.x+d.x)),MAX(b.bounds.size.height/2,MIN(s.height-b.bounds.size.height/2,b.center.y+d.y)));
+    [g setTranslation:CGPointZero inView:_hudEditor]; [self hudRecord:b];
+}
+- (void)hudAdjust:(UISlider *)slider {
+    UIButton *b=_hudPreviews[_hudSelected]; if (!b) return;
+    if (slider==_hudSize) { CGFloat ratio=b.bounds.size.height/MAX(1,b.bounds.size.width); b.bounds=CGRectMake(0,0,slider.value,slider.value*ratio); [self hudRecord:b]; }
+    else { _hudDraft[_hudSelected][@"opacity"]=@(slider.value); b.backgroundColor=[UIColor colorWithWhite:0.3 alpha:MAX(0.2,slider.value)]; }
+}
+- (void)hudCancel { [_hudEditor removeFromSuperview]; _hudEditor=nil; _hudDraft=nil; _hudPreviews=nil; _hudSelected=nil; }
+- (void)hudSave { [[NSUserDefaults standardUserDefaults] setObject:_hudDraft forKey:@"MoonlightTouchHUD1"]; [self hudCancel]; [self updateControls]; }
+- (void)hudReset { [[NSUserDefaults standardUserDefaults] removeObjectForKey:@"MoonlightTouchHUD1"]; [self hudCancel]; [self updateControls]; [self beginHUDEditing]; }
+
 - (void) updateControls {
     switch (_level) {
         case OnScreenControlsLevelOff:
@@ -247,6 +328,7 @@ static float L3_Y;
             Log(LOG_W, @"Unknown on-screen controls level: %d", (int)_level);
             break;
     }
+    [self applyHUDLayout];
 }
 
 // For GCExtendedGamepad controls we move start, select, L3, and R3 to the button
@@ -851,6 +933,11 @@ static float L3_Y;
 }
 
 - (BOOL) isInDeadZone:(UITouch*) touch {
+    if ([[NSUserDefaults standardUserDefaults] dictionaryForKey:@"MoonlightTouchHUD1"]) {
+        CGPoint point=[touch locationInView:_view];
+        for (CALayer *layer in [self hudButtons].allValues) if (layer.superlayer && CGRectContainsPoint(CGRectInset(layer.frame,-5,-5),point)) return YES;
+        return NO;
+    }
     // Dynamically evaluate deadzones based on the controls
     // on screen at the time
     if (_leftButton.superlayer != nil && [self isDpadDeadZone:touch]) {
