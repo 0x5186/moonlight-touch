@@ -715,8 +715,8 @@ static float L3_Y;
         float yLoc = touchLocation.y;
         if (_level == OnScreenControlsLevelFull && _rsTouch == nil &&
             (touch == _aTouch || touch == _bTouch || touch == _xTouch || touch == _yTouch ||
-             touch == _dpadTouch || touch == _startTouch || touch == _selectTouch ||
-             touch == _l1Touch || touch == _r1Touch || touch == _l2Touch || touch == _r2Touch ||
+             touch == _startTouch || touch == _selectTouch ||
+             touch == _l1Touch || touch == _r1Touch || touch == _l2Touch ||
              touch == _l3Touch || touch == _r3Touch)) {
             CGPoint previous = [touch previousLocationInView:_view];
             if (hypot(touchLocation.x - previous.x, touchLocation.y - previous.y) > 0.5) {
