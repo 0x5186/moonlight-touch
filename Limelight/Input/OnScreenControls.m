@@ -45,6 +45,10 @@
     UITouch* _lsTouch;
     UITouch* _rsTouch;
     CGPoint _rsAnchor;
+    CGPoint _aimPrevious;
+    NSTimeInterval _aimTimestamp;
+    CGPoint _aimFiltered;
+    NSUInteger _aimGeneration;
     UITouch* _startTouch;
     UITouch* _selectTouch;
     UITouch* _r1Touch;
@@ -644,6 +648,53 @@ static float L3_Y;
     [_r3Button removeFromSuperlayer];
 }
 
+- (void)resetRelativeAim {
+    _aimGeneration++;
+    _aimFiltered = CGPointZero;
+    _aimTimestamp = 0;
+}
+
+- (void)startRelativeAim:(UITouch *)touch {
+    [self resetRelativeAim];
+    _aimPrevious = [touch locationInView:_view];
+    _aimTimestamp = touch.timestamp;
+}
+
+- (void)updateRelativeAim:(UITouch *)touch {
+    CGPoint p = [touch locationInView:_view];
+    double dt = fmax(0.004, fmin(0.05, touch.timestamp - _aimTimestamp));
+    double dx = (p.x - _aimPrevious.x) / dt;
+    double dy = (p.y - _aimPrevious.y) / dt;
+    _aimPrevious = p;
+    _aimTimestamp = touch.timestamp;
+    NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
+    double h = [d objectForKey:@"TouchAimH"] ? [d doubleForKey:@"TouchAimH"] : 60;
+    double v = [d objectForKey:@"TouchAimV"] ? [d doubleForKey:@"TouchAimV"] : 40;
+    double ads = [d objectForKey:@"TouchAimADS"] ? [d doubleForKey:@"TouchAimADS"] : 30;
+    double smooth = [d objectForKey:@"TouchAimSmooth"] ? [d doubleForKey:@"TouchAimSmooth"] : 15;
+    double accel = [d objectForKey:@"TouchAimAccel"] ? [d doubleForKey:@"TouchAimAccel"] : 10;
+    double boost = 1 + accel / 100 * fmin(2, hypot(dx, dy) / 600);
+    double scale = _l2Touch ? ads / 100 : 1;
+    double x = dx * h / 100 * scale * boost / 600;
+    double y = dy * v / 100 * scale * boost / 600;
+    double a = smooth / 100 * 0.8;
+    x = x * (1-a) + _aimFiltered.x * a;
+    y = y * (1-a) + _aimFiltered.y * a;
+    double m = hypot(x,y);
+    if (m > 1) { x /= m; y /= m; }
+    _aimFiltered = CGPointMake(x,y);
+    [_controllerSupport updateRightStick:_controller x:(short)(32766*x) y:(short)(-32766*y)];
+    NSUInteger generation = ++_aimGeneration;
+    __weak OnScreenControls *weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.025 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        OnScreenControls *strongSelf = weakSelf;
+        if (!strongSelf || strongSelf->_aimGeneration != generation) return;
+        strongSelf->_aimFiltered = CGPointZero;
+        [strongSelf->_controllerSupport updateRightStick:strongSelf->_controller x:0 y:0];
+        [strongSelf->_controllerSupport updateFinished:strongSelf->_controller];
+    });
+}
+
 - (BOOL) handleTouchMovedEvent:touches {
     BOOL updated = false;
     BOOL buttonTouch = false;
@@ -677,6 +728,11 @@ static float L3_Y;
             
             updated = true;
         } else if (touch == _rsTouch) {
+            if (![NSUserDefaults.standardUserDefaults boolForKey:@"TouchAimFloating"]) {
+                [self updateRelativeAim:touch];
+                updated = true;
+                continue;
+            }
             float radius = fmaxf(STICK_OUTER_SIZE / 2, 1.0f);
             float xStickVal = (xLoc - _rsAnchor.x) / radius;
             float yStickVal = (yLoc - _rsAnchor.y) / radius;
@@ -807,6 +863,7 @@ static float L3_Y;
             if (_level == OnScreenControlsLevelFull && _rsTouch == nil) {
                 _rsAnchor = touchLocation;
                 _rsTouch = touch;
+                [self startRelativeAim:touch];
                 [_controllerSupport updateRightStick:_controller x:0 y:0];
             }
             updated = true;
@@ -852,6 +909,7 @@ static float L3_Y;
                    touchLocation.x >= CGRectGetMidX(_view.bounds)) {
             _rsAnchor = touchLocation;
             _rsTouch = touch;
+                [self startRelativeAim:touch];
             [_controllerSupport updateRightStick:_controller x:0 y:0];
             updated = true;
             stickTouch = true;
@@ -914,6 +972,7 @@ static float L3_Y;
             if (_rsTouch == touch) {
                 [_controllerSupport updateRightStick:_controller x:0 y:0];
                 _rsTouch = nil;
+                [self resetRelativeAim];
             }
             updated = true;
         } else if (touch == _r2Touch) {
@@ -934,6 +993,7 @@ static float L3_Y;
             [_controllerSupport updateRightStick:_controller x:0 y:0];
             [_controllerSupport clearButtonFlag:_controller flags:RS_CLK_FLAG];
             _rsTouch = nil;
+                [self resetRelativeAim];
             updated = true;
         }
         else if (touch == _l3Touch) {

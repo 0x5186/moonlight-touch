@@ -361,6 +361,32 @@
     [self returnToMainFrame];
 }
 
+#if !TARGET_OS_TV
+- (void)showTouchAimSettings {
+    NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
+    UIAlertController *a = [UIAlertController alertControllerWithTitle:@"Touch Aim" message:@"Select a mode or adjust sensitivity (0–100)." preferredStyle:UIAlertControllerStyleAlert];
+    [a addAction:[UIAlertAction actionWithTitle:@"Relative Touch Aim" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){ [d setBool:NO forKey:@"TouchAimFloating"]; }]];
+    [a addAction:[UIAlertAction actionWithTitle:@"Floating Stick" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){ [d setBool:YES forKey:@"TouchAimFloating"]; }]];
+    NSArray *names = @[@"Horizontal", @"Vertical", @"ADS multiplier", @"Smoothing", @"Acceleration"];
+    NSArray *keys = @[@"TouchAimH", @"TouchAimV", @"TouchAimADS", @"TouchAimSmooth", @"TouchAimAccel"];
+    NSArray *defaults = @[@60,@40,@30,@15,@10];
+    for (NSUInteger i=0;i<keys.count;i++) {
+        [a addAction:[UIAlertAction actionWithTitle:names[i] style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.4*NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                UIAlertController *b = [UIAlertController alertControllerWithTitle:names[i] message:@"Enter a value from 0 to 100" preferredStyle:UIAlertControllerStyleAlert];
+                [b addTextFieldWithConfigurationHandler:^(UITextField *f){ f.keyboardType=UIKeyboardTypeNumberPad; f.text=[([d objectForKey:keys[i]] ?: defaults[i]) stringValue]; }];
+                [b addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
+                [b addAction:[UIAlertAction actionWithTitle:@"Save" style:UIAlertActionStyleDefault handler:^(UIAlertAction *save){ [d setDouble:fmax(0,fmin(100,b.textFields.firstObject.text.doubleValue)) forKey:keys[i]]; }]];
+                [self presentViewController:b animated:YES completion:nil];
+            });
+        }]];
+    }
+    [a addAction:[UIAlertAction actionWithTitle:@"Reset" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){ for (NSString *key in keys) [d removeObjectForKey:key]; [d setBool:NO forKey:@"TouchAimFloating"]; }]];
+    [a addAction:[UIAlertAction actionWithTitle:@"Close" style:UIAlertActionStyleCancel handler:nil]];
+    [self presentViewController:a animated:YES completion:nil];
+}
+#endif
+
 - (void)edgeSwiped {
 #if !TARGET_OS_TV
     if (_exitSwipeRecognizer.state != UIGestureRecognizerStateEnded || self.presentedViewController != nil) {
@@ -375,6 +401,9 @@
             [self->_streamView beginHUDEditing];
         }]];
     }
+    [menu addAction:[UIAlertAction actionWithTitle:@"Touch Aim Settings" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.4*NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ [self showTouchAimSettings]; });
+    }]];
     [menu addAction:[UIAlertAction actionWithTitle:@"Disconnect" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action) {
         [self returnToMainFrame];
     }]];
