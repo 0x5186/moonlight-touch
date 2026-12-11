@@ -740,8 +740,20 @@ static float L3_Y;
             float xStickVal = (xLoc - lsCenter.x) / rx;
             float yStickVal = (yLoc - lsCenter.y) / ry;
             
-            if (fabsf(xStickVal) < STICK_DEAD_ZONE) xStickVal = 0;
-            if (fabsf(yStickVal) < STICK_DEAD_ZONE) yStickVal = 0;
+            // Movement settings are independent of the visual HUD size.
+            NSUserDefaults *movement = NSUserDefaults.standardUserDefaults;
+            float saturation = [movement objectForKey:@"TouchMoveSaturation"] ? [movement floatForKey:@"TouchMoveSaturation"] / 100.0f : 0.55f;
+            float deadZone = [movement objectForKey:@"TouchMoveDeadZone"] ? [movement floatForKey:@"TouchMoveDeadZone"] / 100.0f : 0.05f;
+            saturation = fmaxf(0.30f, fminf(1.0f, saturation));
+            deadZone = fmaxf(0.0f, fminf(0.20f, deadZone));
+            float magnitude = hypotf(xStickVal, yStickVal);
+            if (magnitude <= deadZone) {
+                xStickVal = yStickVal = 0;
+            } else {
+                float output = fminf(1.0f, (magnitude - deadZone) / (saturation - deadZone));
+                xStickVal *= output / magnitude;
+                yStickVal *= output / magnitude;
+            }
             
             [_controllerSupport updateLeftStick:_controller x:0x7FFE * xStickVal y:0x7FFE * -yStickVal];
             

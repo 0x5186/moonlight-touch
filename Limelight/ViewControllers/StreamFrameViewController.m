@@ -362,6 +362,37 @@
 }
 
 #if !TARGET_OS_TV
+- (void)showMovementSettings {
+    NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
+    UIAlertController *a = [UIAlertController alertControllerWithTitle:@"Movement Settings"
+        message:@"Left stick saturation (30–100%) and dead zone (0–20%). Linear response."
+        preferredStyle:UIAlertControllerStyleAlert];
+    NSArray *keys = @[@"TouchMoveSaturation", @"TouchMoveDeadZone"];
+    NSArray *defaults = @[@55, @5];
+    NSArray *names = @[@"Saturation (%)", @"Dead zone (%)"];
+    for (NSUInteger i = 0; i < keys.count; i++) {
+        [a addTextFieldWithConfigurationHandler:^(UITextField *f) {
+            f.keyboardType = UIKeyboardTypeNumberPad;
+            f.placeholder = names[i];
+            f.text = [([d objectForKey:keys[i]] ?: defaults[i]) stringValue];
+        }];
+    }
+    [a addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
+    [a addAction:[UIAlertAction actionWithTitle:@"Reset" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+        for (NSString *key in keys) [d removeObjectForKey:key];
+    }]];
+    [a addAction:[UIAlertAction actionWithTitle:@"Save" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+        for (NSUInteger i = 0; i < keys.count; i++) {
+            NSString *value = a.textFields[i].text;
+            if (value.length == 0 || [value rangeOfCharacterFromSet:NSCharacterSet.decimalDigitCharacterSet.invertedSet].location != NSNotFound) continue;
+            double minimum = i == 0 ? 30 : 0;
+            double maximum = i == 0 ? 100 : 20;
+            [d setDouble:fmax(minimum, fmin(maximum, value.doubleValue)) forKey:keys[i]];
+        }
+    }]];
+    [self presentViewController:a animated:YES completion:nil];
+}
+
 - (void)showTouchAimSettings {
     NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
     UIAlertController *a = [UIAlertController alertControllerWithTitle:@"Touch Aim" message:@"Select a mode or adjust sensitivity (0–100)." preferredStyle:UIAlertControllerStyleAlert];
@@ -407,6 +438,9 @@
     }
     [menu addAction:[UIAlertAction actionWithTitle:@"Touch Aim Settings" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.4*NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ [self showTouchAimSettings]; });
+    }]];
+    [menu addAction:[UIAlertAction actionWithTitle:@"Movement Settings" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.4*NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ [self showMovementSettings]; });
     }]];
     [menu addAction:[UIAlertAction actionWithTitle:@"Disconnect" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action) {
         [self returnToMainFrame];
