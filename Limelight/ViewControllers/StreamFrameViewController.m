@@ -367,9 +367,13 @@
     UIAlertController *a = [UIAlertController alertControllerWithTitle:@"Touch Aim" message:@"Select a mode or adjust sensitivity (0–100)." preferredStyle:UIAlertControllerStyleAlert];
     [a addAction:[UIAlertAction actionWithTitle:@"Relative Touch Aim" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){ [d setBool:NO forKey:@"TouchAimFloating"]; }]];
     [a addAction:[UIAlertAction actionWithTitle:@"Floating Stick" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){ [d setBool:YES forKey:@"TouchAimFloating"]; }]];
-    NSArray *names = @[@"Horizontal", @"Vertical", @"ADS multiplier", @"Smoothing", @"Acceleration"];
-    NSArray *keys = @[@"TouchAimH", @"TouchAimV", @"TouchAimADS", @"TouchAimSmooth", @"TouchAimAccel"];
-    NSArray *defaults = @[@60,@40,@30,@15,@10];
+    NSArray *names = @[@"Horizontal", @"Vertical", @"ADS Horizontal", @"ADS Vertical", @"ADS Smoothing", @"Smoothing", @"Acceleration"];
+    NSArray *keys = @[@"TouchAimH", @"TouchAimV", @"TouchAimADSH", @"TouchAimADSV", @"TouchAimADSSmooth", @"TouchAimSmooth", @"TouchAimAccel"];
+    double oldADS = [d objectForKey:@"TouchAimADS"] ? [d doubleForKey:@"TouchAimADS"] : 30;
+    double oldH = [d objectForKey:@"TouchAimH"] ? [d doubleForKey:@"TouchAimH"] : 60;
+    double oldV = [d objectForKey:@"TouchAimV"] ? [d doubleForKey:@"TouchAimV"] : 40;
+    NSNumber *oldSmooth = [d objectForKey:@"TouchAimSmooth"] ?: @15;
+    NSArray *defaults = @[@60,@40,@(oldH*oldADS/100),@(oldV*oldADS/100),oldSmooth,@15,@10];
     for (NSUInteger i=0;i<keys.count;i++) {
         [a addAction:[UIAlertAction actionWithTitle:names[i] style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.4*NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
@@ -381,7 +385,7 @@
             });
         }]];
     }
-    [a addAction:[UIAlertAction actionWithTitle:@"Reset" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){ for (NSString *key in keys) [d removeObjectForKey:key]; [d setBool:NO forKey:@"TouchAimFloating"]; }]];
+    [a addAction:[UIAlertAction actionWithTitle:@"Reset" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){ for (NSString *key in keys) [d removeObjectForKey:key]; [d removeObjectForKey:@"TouchAimADS"]; [d setBool:NO forKey:@"TouchAimFloating"]; }]];
     [a addAction:[UIAlertAction actionWithTitle:@"Close" style:UIAlertActionStyleCancel handler:nil]];
     [self presentViewController:a animated:YES completion:nil];
 }

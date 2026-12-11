@@ -674,7 +674,12 @@ static float L3_Y;
     double smooth = [d objectForKey:@"TouchAimSmooth"] ? [d doubleForKey:@"TouchAimSmooth"] : 15;
     double accel = [d objectForKey:@"TouchAimAccel"] ? [d doubleForKey:@"TouchAimAccel"] : 10;
     double boost = 1 + accel / 100 * fmin(2, hypot(dx, dy) / 600);
-    double scale = _l2Touch ? ads / 100 : 1;
+    if (_l2Touch) {
+        h = [d objectForKey:@"TouchAimADSH"] ? [d doubleForKey:@"TouchAimADSH"] : h * ads / 100;
+        v = [d objectForKey:@"TouchAimADSV"] ? [d doubleForKey:@"TouchAimADSV"] : v * ads / 100;
+        smooth = [d objectForKey:@"TouchAimADSSmooth"] ? [d doubleForKey:@"TouchAimADSSmooth"] : smooth;
+    }
+    double scale = 1;
     double x = dx * h / 100 * scale * boost / 600;
     double y = dy * v / 100 * scale * boost / 600;
     double a = smooth / 100 * 0.8;
@@ -708,6 +713,20 @@ static float L3_Y;
         CGPoint touchLocation = [touch locationInView:_view];
         float xLoc = touchLocation.x;
         float yLoc = touchLocation.y;
+        if (_level == OnScreenControlsLevelFull && _rsTouch == nil &&
+            (touch == _aTouch || touch == _bTouch || touch == _xTouch || touch == _yTouch ||
+             touch == _dpadTouch || touch == _startTouch || touch == _selectTouch ||
+             touch == _l1Touch || touch == _r1Touch || touch == _l2Touch || touch == _r2Touch ||
+             touch == _l3Touch || touch == _r3Touch)) {
+            CGPoint previous = [touch previousLocationInView:_view];
+            if (hypot(touchLocation.x - previous.x, touchLocation.y - previous.y) > 0.5) {
+                _rsTouch = touch;
+                _rsAnchor = previous;
+                [self startRelativeAim:touch];
+                _aimPrevious = previous;
+                _aimTimestamp = touch.timestamp - 0.016;
+            }
+        }
         if (touch == _lsTouch) {
             if (xLoc > lsMaxX) xLoc = lsMaxX;
             if (xLoc < lsMinX) xLoc = lsMinX;
@@ -860,12 +879,6 @@ static float L3_Y;
         } else if (_l2Button.superlayer != nil && [_l2Button.presentationLayer hitTest:touchLocation]) {
             [_controllerSupport updateLeftTrigger:_controller left:0xFF];
             _l2Touch = touch;
-            if (_level == OnScreenControlsLevelFull && _rsTouch == nil) {
-                _rsAnchor = touchLocation;
-                _rsTouch = touch;
-                [self startRelativeAim:touch];
-                [_controllerSupport updateRightStick:_controller x:0 y:0];
-            }
             updated = true;
         } else if (_r2Button.superlayer != nil && [_r2Button.presentationLayer hitTest:touchLocation]) {
             [_controllerSupport updateRightTrigger:_controller right:0xFF];
@@ -929,6 +942,12 @@ static float L3_Y;
     BOOL updated = false;
     BOOL touched = false;
     for (UITouch* touch in touches) {
+        if (touch == _rsTouch && (touch == _aTouch || touch == _bTouch || touch == _xTouch || touch == _yTouch || touch == _dpadTouch || touch == _startTouch || touch == _selectTouch || touch == _l1Touch || touch == _r1Touch || touch == _l2Touch || touch == _r2Touch || touch == _l3Touch || touch == _r3Touch)) {
+            _rsTouch = nil;
+            [self resetRelativeAim];
+            [_controllerSupport updateRightStick:_controller x:0 y:0];
+            updated = true;
+        }
         if (touch == _aTouch) {
             [_controllerSupport clearButtonFlag:_controller flags:A_FLAG];
             _aTouch = nil;
