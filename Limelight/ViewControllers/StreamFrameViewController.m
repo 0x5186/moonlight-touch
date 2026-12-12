@@ -12,6 +12,8 @@
 #import "StreamManager.h"
 #import "ControllerSupport.h"
 #import "DataManager.h"
+#import <QuartzCore/QuartzCore.h>
+#include <math.h>
 
 #include <sys/socket.h>
 #include <netinet/in.h>
@@ -29,6 +31,77 @@
 @property(readonly, nonatomic) float refreshRate;
 - (id)initWithRefreshRate:(float)arg1 videoDynamicRange:(int)arg2;
 @end
+
+#if !TARGET_OS_TV
+@interface MotorCalibrationVC : UIViewController
+@property(nonatomic,strong) UILabel *info;
+@property(nonatomic,strong) UIView *pad;
+@property(nonatomic,strong) UIView *target;
+@property(nonatomic,strong) UIButton *next;
+@property(nonatomic) NSInteger phase;
+@property(nonatomic) CGPoint previous;
+@property(nonatomic) double lastTime;
+@property(nonatomic,strong) NSMutableArray<NSNumber *> *speeds;
+@property(nonatomic,strong) NSMutableArray<NSNumber *> *errors;
+@property(nonatomic,strong) NSMutableArray<NSNumber *> *rest;
+@property(nonatomic,strong) NSTimer *timer;
+@property(nonatomic) double started;
+@property(nonatomic) BOOL active;
+@end
+@implementation MotorCalibrationVC
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.view.backgroundColor = UIColor.blackColor;
+    self.speeds = [NSMutableArray array]; self.errors = [NSMutableArray array]; self.rest = [NSMutableArray array];
+    self.info = [[UILabel alloc] init]; self.info.textColor = UIColor.whiteColor; self.info.numberOfLines = 0; self.info.textAlignment = NSTextAlignmentCenter;
+    self.info.text = @"1/3: Drag your finger between the left and right sides for 8 seconds, at a comfortable speed.";
+    self.pad = [[UIView alloc] init]; self.pad.backgroundColor = [UIColor colorWithWhite:0.16 alpha:1];
+    self.target = [[UIView alloc] initWithFrame:CGRectMake(0,0,24,24)]; self.target.backgroundColor = UIColor.systemGreenColor; self.target.layer.cornerRadius = 12; self.target.hidden = YES; [self.pad addSubview:self.target];
+    UIPanGestureRecognizer *pan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(pan:)]; pan.maximumNumberOfTouches = 1; [self.pad addGestureRecognizer:pan];
+    self.next = [UIButton buttonWithType:UIButtonTypeSystem]; [self.next setTitle:@"Start" forState:UIControlStateNormal]; [self.next addTarget:self action:@selector(start) forControlEvents:UIControlEventTouchUpInside];
+    UIButton *close = [UIButton buttonWithType:UIButtonTypeSystem]; [close setTitle:@"Close" forState:UIControlStateNormal]; [close addTarget:self action:@selector(close) forControlEvents:UIControlEventTouchUpInside];
+    UIStackView *stack = [[UIStackView alloc] initWithArrangedSubviews:@[self.info,self.pad,self.next,close]]; stack.axis = UILayoutConstraintAxisVertical; stack.spacing = 8; stack.translatesAutoresizingMaskIntoConstraints = NO; [self.view addSubview:stack];
+    UILayoutGuide *g = self.view.safeAreaLayoutGuide; [NSLayoutConstraint activateConstraints:@[[stack.topAnchor constraintEqualToAnchor:g.topAnchor constant:8],[stack.bottomAnchor constraintEqualToAnchor:g.bottomAnchor constant:-8],[stack.leadingAnchor constraintEqualToAnchor:g.leadingAnchor constant:20],[stack.trailingAnchor constraintEqualToAnchor:g.trailingAnchor constant:-20],[self.pad.heightAnchor constraintGreaterThanOrEqualToConstant:80]]];
+}
+- (void)close { [self.timer invalidate]; self.timer = nil; [self dismissViewControllerAnimated:YES completion:nil]; }
+- (void)viewWillDisappear:(BOOL)animated { [super viewWillDisappear:animated]; [self.timer invalidate]; self.timer = nil; self.active = NO; }
+- (void)start {
+    if (self.phase >= 3) { [self close]; return; }
+    self.active = YES; self.lastTime = 0; self.started = CACurrentMediaTime(); self.next.enabled = NO;
+    self.target.hidden = self.phase == 0; self.target.center = CGPointMake(CGRectGetMidX(self.pad.bounds),CGRectGetMidY(self.pad.bounds));
+    self.timer = [NSTimer scheduledTimerWithTimeInterval:0.033 target:self selector:@selector(tick) userInfo:nil repeats:YES];
+}
+- (void)tick {
+    double t = CACurrentMediaTime()-self.started;
+    if (self.phase == 1) self.target.center = CGPointMake(CGRectGetMidX(self.pad.bounds)+CGRectGetWidth(self.pad.bounds)*0.32*sin(t*1.5),CGRectGetMidY(self.pad.bounds));
+    if (t < 8) return;
+    [self.timer invalidate]; self.timer = nil; self.active = NO; self.target.hidden = YES; self.phase++; self.next.enabled = YES;
+    if (self.phase == 1) self.info.text = @"2/3: Follow the moving green dot with your finger for 8 seconds.";
+    else if (self.phase == 2) self.info.text = @"3/3: Keep your finger on the green dot for 8 seconds.";
+    else {
+        double sum=0; for (NSNumber *n in self.errors) sum += n.doubleValue;
+        NSArray *sorted = [self.speeds sortedArrayUsingSelector:@selector(compare:)];
+        double median = sorted.count ? [sorted[sorted.count/2] doubleValue] : 0;
+        double jitter=0; for (NSNumber *n in self.rest) jitter += n.doubleValue;
+        self.info.text = [NSString stringWithFormat:@"Comfortable speed: %.0f pt/s (%lu samples)\nTracking error: %@\nHold movement: %@\nDiagnostic only. No settings changed.",median,(unsigned long)sorted.count,self.errors.count ? [NSString stringWithFormat:@"%.1f pt",sum/self.errors.count] : @"No samples",self.rest.count ? [NSString stringWithFormat:@"%.1f pt per movement event",jitter/self.rest.count] : @"No movement samples"];
+        [self.next setTitle:@"Done" forState:UIControlStateNormal];
+    }
+}
+- (void)pan:(UIPanGestureRecognizer *)pan {
+    if (!self.active) return;
+    CGPoint p = [pan locationInView:self.pad]; double now = CACurrentMediaTime();
+    if (pan.state == UIGestureRecognizerStateBegan) { self.previous=p; self.lastTime=now; return; }
+    if (pan.state != UIGestureRecognizerStateChanged) { self.lastTime=0; return; }
+    double dt=now-self.lastTime; double distance=hypot(p.x-self.previous.x,p.y-self.previous.y);
+    if (self.lastTime > 0 && dt > 0.001 && dt < 0.2) {
+        if (self.phase == 0) [self.speeds addObject:@(distance/dt)];
+        else if (self.phase == 1) [self.errors addObject:@(hypot(p.x-self.target.center.x,p.y-self.target.center.y))];
+        else [self.rest addObject:@(distance)];
+    }
+    self.previous=p; self.lastTime=now;
+}
+@end
+#endif
 
 @implementation StreamFrameViewController {
     ControllerSupport *_controllerSupport;
@@ -473,6 +546,13 @@
     }]];
     [menu addAction:[UIAlertAction actionWithTitle:@"Motor Accessibility" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.4*NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ [self showMotorAccessibilitySettings]; });
+    }]];
+    [menu addAction:[UIAlertAction actionWithTitle:@"Motor Calibration" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.4*NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            MotorCalibrationVC *vc = [[MotorCalibrationVC alloc] init];
+            vc.modalPresentationStyle = UIModalPresentationFullScreen;
+            [self presentViewController:vc animated:YES completion:nil];
+        });
     }]];
     [menu addAction:[UIAlertAction actionWithTitle:@"Movement Settings" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.4*NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ [self showMovementSettings]; });
