@@ -10,8 +10,9 @@
 #import "StreamView.h"
 @import VideoToolbox;
 @import Vision;
+@import CoreImage;
 
-// Accessibility V0.3: one-shot decoder and Vision health diagnostic, no input changes.
+// Accessibility V0.4: one-shot decoder and Vision health diagnostic, no input changes.
 static void AccessibilityProbeOutput(void *context, void *frameContext, OSStatus status,
                                      VTDecodeInfoFlags flags, CVImageBufferRef image,
                                      CMTime pts, CMTime duration) {
@@ -48,15 +49,40 @@ static NSString *AccessibilityProbe(CMSampleBufferRef sample) {
             NSString *visionStatus = @"Vision unavailable";
             if (@available(iOS 13.0, tvOS 13.0, *)) {
                 CVPixelBufferRef pixels = (__bridge CVPixelBufferRef)result[@"image"];
-                VNGenerateImageFeaturePrintRequest *request = [[VNGenerateImageFeaturePrintRequest alloc] init];
-                VNImageRequestHandler *handler = [[VNImageRequestHandler alloc] initWithCVPixelBuffer:pixels options:@{}];
-                NSError *error = nil;
-                CFTimeInterval visionStart = CACurrentMediaTime();
-                BOOL ok = [handler performRequests:@[request] error:&error];
-                double visionMs = (CACurrentMediaTime()-visionStart)*1000.0;
-                visionStatus = ok && request.results.count > 0
-                    ? [NSString stringWithFormat:@"Vision OK | %.1f ms | 1 image", visionMs]
-                    : [NSString stringWithFormat:@"Vision failed | error %ld", (long)error.code];
+                CIContext *ci = [CIContext contextWithOptions:nil];
+                CIImage *source = [CIImage imageWithCVPixelBuffer:pixels];
+                NSMutableArray<NSString *> *lines = [NSMutableArray array];
+                const int widths[] = {1920, 960, 640};
+                const int heights[] = {1080, 540, 360};
+                for (int i = 0; i < 3; i++) {
+                    @autoreleasepool {
+                        CFTimeInterval resizeStart = CACurrentMediaTime();
+                        CGRect bounds = CGRectMake(0, 0, widths[i], heights[i]);
+                        CIImage *scaled = [source imageByApplyingTransform:CGAffineTransformMakeScale(widths[i]/source.extent.size.width, heights[i]/source.extent.size.height)];
+                        CGImageRef rendered = [ci createCGImage:scaled fromRect:bounds];
+                        double resizeMs = (CACurrentMediaTime()-resizeStart)*1000.0;
+                        if (!rendered) {
+                            [lines addObject:[NSString stringWithFormat:@"%dx%d | resize failed", widths[i], heights[i]]];
+                            continue;
+                        }
+                        double total = 0;
+                        int successes = 0;
+                        for (int j = 0; j < 4; j++) {
+                            @autoreleasepool {
+                                VNGenerateImageFeaturePrintRequest *request = [[VNGenerateImageFeaturePrintRequest alloc] init];
+                                VNImageRequestHandler *handler = [[VNImageRequestHandler alloc] initWithCGImage:rendered options:@{}];
+                                NSError *error = nil;
+                                CFTimeInterval t = CACurrentMediaTime();
+                                BOOL ok = [handler performRequests:@[request] error:&error];
+                                double elapsed = (CACurrentMediaTime()-t)*1000.0;
+                                if (j > 0 && ok && request.results.count > 0) { total += elapsed; successes++; }
+                            }
+                        }
+                        CGImageRelease(rendered);
+                        [lines addObject:successes ? [NSString stringWithFormat:@"%dx%d | %.1f ms avg (%d/3) | resize %.1f ms", widths[i], heights[i], total/successes, successes, resizeMs] : [NSString stringWithFormat:@"%dx%d | Vision failed", widths[i], heights[i]]];
+                    }
+                }
+                visionStatus = [lines componentsJoinedByString:@"\n"];
                 // No feature data is stored, exported, compared or sent to input handling.
             }
             return [NSString stringWithFormat:@"Decoder OK | %@ x %@ | %.1f ms | 1 frame\n%@",
@@ -672,17 +698,17 @@ int DrSubmitDecodeUnit(PDECODE_UNIT decodeUnit);
             CFRelease(probeSample);
             dispatch_async(dispatch_get_main_queue(), ^{
                 if (self->accessibilityStopped) return;
-                UILabel *label = [[UILabel alloc] initWithFrame:CGRectMake(12, 12, MAX(1, self->_view.bounds.size.width - 24), 60)];
+                UILabel *label = [[UILabel alloc] initWithFrame:CGRectMake(12, 12, MAX(1, self->_view.bounds.size.width - 24), 110)];
                 label.autoresizingMask = UIViewAutoresizingFlexibleWidth;
                 label.backgroundColor = [UIColor colorWithWhite:0 alpha:0.75];
                 label.textColor = UIColor.whiteColor;
                 label.font = [UIFont systemFontOfSize:12];
-                label.numberOfLines = 3;
+                label.numberOfLines = 0;
                 label.userInteractionEnabled = NO;
-                label.text = [NSString stringWithFormat:@"Accessibility V0.3 | Read-only\n%@", diagnostic];
+                label.text = [NSString stringWithFormat:@"Accessibility V0.4 | Read-only\n%@", diagnostic];
                 self->accessibilityDiagnosticLabel = label;
                 [self->_view addSubview:label];
-                NSLog(@"[Accessibility V0.3] %@", diagnostic);
+                NSLog(@"[Accessibility V0.4] %@", diagnostic);
             });
         });
     }
