@@ -679,6 +679,23 @@ static float L3_Y;
         v = [d objectForKey:@"TouchAimADSV"] ? [d doubleForKey:@"TouchAimADSV"] : v * ads / 100;
         smooth = [d objectForKey:@"TouchAimADSSmooth"] ? [d doubleForKey:@"TouchAimADSSmooth"] : smooth;
     }
+    // Accessibility: transform only the current physical touch gesture.
+    if ([d boolForKey:@"AccessMotorEnabled"]) {
+        double threshold = fmax(0, fmin(40, [d doubleForKey:@"AccessMotorThreshold"]));
+        double gain = [d objectForKey:@"AccessMotorGain"] ? [d doubleForKey:@"AccessMotorGain"] : 25;
+        gain = fmax(0, fmin(100, gain));
+        double speed = hypot(dx, dy);
+        if (speed <= threshold) {
+            dx = dy = 0;
+            _aimFiltered = CGPointZero;
+        } else {
+            double factor = (1 - threshold / speed) * (1 + gain / 100.0 / (1 + speed / 150.0));
+            dx *= factor;
+            dy *= factor;
+        }
+        double filter = fmax(0, fmin(100, [d doubleForKey:@"AccessMotorSmooth"]));
+        smooth = fmax(smooth, filter);
+    }
     double scale = 1;
     double x = dx * h / 100 * scale * boost / 600;
     double y = dy * v / 100 * scale * boost / 600;

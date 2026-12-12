@@ -393,6 +393,38 @@
     [self presentViewController:a animated:YES completion:nil];
 }
 
+- (void)showMotorAccessibilitySettings {
+    NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
+    BOOL enabled = [d boolForKey:@"AccessMotorEnabled"];
+    UIAlertController *a = [UIAlertController alertControllerWithTitle:@"Motor Accessibility"
+        message:@"Relative Touch Aim only. Physical gestures only; no video-based input. Threshold: 0–40 points/s. Gain and smoothing: 0–100."
+        preferredStyle:UIAlertControllerStyleAlert];
+    NSArray *keys = @[@"AccessMotorThreshold", @"AccessMotorGain", @"AccessMotorSmooth"];
+    NSArray *names = @[@"Threshold", @"Small gesture gain", @"Minimum smoothing"];
+    NSArray *defaults = @[@0, @25, @0];
+    for (NSUInteger i = 0; i < keys.count; i++) {
+        [a addTextFieldWithConfigurationHandler:^(UITextField *f) {
+            f.placeholder = names[i];
+            f.keyboardType = UIKeyboardTypeNumberPad;
+            f.text = [([d objectForKey:keys[i]] ?: defaults[i]) stringValue];
+            f.accessibilityLabel = names[i];
+        }];
+    }
+    [a addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
+    [a addAction:[UIAlertAction actionWithTitle:@"Disable" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+        [d setBool:NO forKey:@"AccessMotorEnabled"];
+    }]];
+    [a addAction:[UIAlertAction actionWithTitle:enabled ? @"Save (enabled)" : @"Save and enable" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+        for (NSUInteger i = 0; i < keys.count; i++) {
+            NSString *value = a.textFields[i].text;
+            if (value.length == 0 || [value rangeOfCharacterFromSet:NSCharacterSet.decimalDigitCharacterSet.invertedSet].location != NSNotFound) continue;
+            [d setDouble:fmax(0, fmin(i == 0 ? 40 : 100, value.doubleValue)) forKey:keys[i]];
+        }
+        [d setBool:YES forKey:@"AccessMotorEnabled"];
+    }]];
+    [self presentViewController:a animated:YES completion:nil];
+}
+
 - (void)showTouchAimSettings {
     NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
     UIAlertController *a = [UIAlertController alertControllerWithTitle:@"Touch Aim" message:@"Select a mode or adjust sensitivity (0–100)." preferredStyle:UIAlertControllerStyleAlert];
@@ -438,6 +470,9 @@
     }
     [menu addAction:[UIAlertAction actionWithTitle:@"Touch Aim Settings" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.4*NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ [self showTouchAimSettings]; });
+    }]];
+    [menu addAction:[UIAlertAction actionWithTitle:@"Motor Accessibility" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.4*NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ [self showMotorAccessibilitySettings]; });
     }]];
     [menu addAction:[UIAlertAction actionWithTitle:@"Movement Settings" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.4*NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ [self showMovementSettings]; });
