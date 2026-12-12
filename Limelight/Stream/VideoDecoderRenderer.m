@@ -10,35 +10,44 @@
 #import "StreamView.h"
 @import VideoToolbox;
 
-// Accessibility V0.1: one-shot, read-only decoder diagnostic.
+// Accessibility V0.2: one-shot decoder health diagnostic, no input changes.
 static void AccessibilityProbeOutput(void *context, void *frameContext, OSStatus status,
                                      VTDecodeInfoFlags flags, CVImageBufferRef image,
                                      CMTime pts, CMTime duration) {
-    if (status == noErr && image != NULL) {
-        NSLog(@"[Accessibility V0.1] decoded image: %zu x %zu",
-              CVPixelBufferGetWidth(image), CVPixelBufferGetHeight(image));
-    } else {
-        NSLog(@"[Accessibility V0.1] output status=%d flags=%u", (int)status, (unsigned)flags);
+    NSMutableDictionary *result = (__bridge NSMutableDictionary *)context;
+    @synchronized (result) {
+        result[@"status"] = @(status);
+        if (status == noErr && image != NULL) {
+            result[@"width"] = @(CVPixelBufferGetWidth(image));
+            result[@"height"] = @(CVPixelBufferGetHeight(image));
+        }
     }
 }
 
-static void AccessibilityProbe(CMSampleBufferRef sample) {
+static NSString *AccessibilityProbe(CMSampleBufferRef sample) {
+    CFTimeInterval start = CACurrentMediaTime();
+    NSMutableDictionary *result = [NSMutableDictionary dictionary];
     VTDecompressionSessionRef session = NULL;
-    VTDecompressionOutputCallbackRecord callback = {AccessibilityProbeOutput, NULL};
+    VTDecompressionOutputCallbackRecord callback = {AccessibilityProbeOutput, (__bridge void *)result};
     OSStatus status = VTDecompressionSessionCreate(kCFAllocatorDefault,
         CMSampleBufferGetFormatDescription(sample), NULL, NULL, &callback, &session);
     if (status != noErr || session == NULL) {
-        NSLog(@"[Accessibility V0.1] decoder creation failed: %d", (int)status);
-        return;
+        return [NSString stringWithFormat:@"Decoder creation failed: %d", (int)status];
     }
     status = VTDecompressionSessionDecodeFrame(session, sample, 0, NULL, NULL);
-    NSLog(@"[Accessibility V0.1] decode submission: %d", (int)status);
     VTDecompressionSessionFinishDelayedFrames(session);
     VTDecompressionSessionWaitForAsynchronousFrames(session);
     VTDecompressionSessionInvalidate(session);
     CFRelease(session);
+    if (status != noErr) return [NSString stringWithFormat:@"Decode failed: %d", (int)status];
+    @synchronized (result) {
+        if (result[@"width"] != nil) {
+            return [NSString stringWithFormat:@"Decoder OK | %@ x %@ | %.1f ms | 1 frame",
+                    result[@"width"], result[@"height"], (CACurrentMediaTime()-start)*1000.0];
+        }
+        return [NSString stringWithFormat:@"No decoded image | callback status: %@", result[@"status"] ?: @"none"];
+    }
 }
-
 
 #if !__has_include(<libavcodec/avcodec.h>)
 #error "Missing dependencies. Please run 'python3 setup-deps.py' to fetch prebuilt libraries."
@@ -70,6 +79,8 @@ extern int ff_isom_write_av1c(AVIOContext *pb, const uint8_t *buf, int size,
     CADisplayLink* _displayLink;
     BOOL framePacing;
     BOOL accessibilityProbeAttempted;
+    UILabel *accessibilityDiagnosticLabel;
+    BOOL accessibilityStopped;
 }
 
 - (void)reinitializeDisplayLayer
@@ -178,6 +189,9 @@ int DrSubmitDecodeUnit(PDECODE_UNIT decodeUnit);
 - (void)stop
 {
     [_displayLink invalidate];
+    accessibilityStopped = YES;
+    [accessibilityDiagnosticLabel removeFromSuperview];
+    accessibilityDiagnosticLabel = nil;
 }
 
 #define NALU_START_PREFIX_SIZE 3
@@ -637,8 +651,22 @@ int DrSubmitDecodeUnit(PDECODE_UNIT decodeUnit);
         accessibilityProbeAttempted = YES;
         CMSampleBufferRef probeSample = (CMSampleBufferRef)CFRetain(sampleBuffer);
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
-            AccessibilityProbe(probeSample);
+            NSString *diagnostic = AccessibilityProbe(probeSample);
             CFRelease(probeSample);
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if (self->accessibilityStopped) return;
+                UILabel *label = [[UILabel alloc] initWithFrame:CGRectMake(12, 12, MAX(1, self->_view.bounds.size.width - 24), 42)];
+                label.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+                label.backgroundColor = [UIColor colorWithWhite:0 alpha:0.75];
+                label.textColor = UIColor.whiteColor;
+                label.font = [UIFont systemFontOfSize:12];
+                label.numberOfLines = 2;
+                label.userInteractionEnabled = NO;
+                label.text = [NSString stringWithFormat:@"Accessibility V0.2 | Read-only\n%@", diagnostic];
+                self->accessibilityDiagnosticLabel = label;
+                [self->_view addSubview:label];
+                NSLog(@"[Accessibility V0.2] %@", diagnostic);
+            });
         });
     }
     
