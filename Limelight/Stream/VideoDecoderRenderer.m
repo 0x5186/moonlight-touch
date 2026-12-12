@@ -8,6 +8,37 @@
 
 #import "VideoDecoderRenderer.h"
 #import "StreamView.h"
+@import VideoToolbox;
+
+// Accessibility V0.1: one-shot, read-only decoder diagnostic.
+static void AccessibilityProbeOutput(void *context, void *frameContext, OSStatus status,
+                                     VTDecodeInfoFlags flags, CVImageBufferRef image,
+                                     CMTime pts, CMTime duration) {
+    if (status == noErr && image != NULL) {
+        NSLog(@"[Accessibility V0.1] decoded image: %zu x %zu",
+              CVPixelBufferGetWidth(image), CVPixelBufferGetHeight(image));
+    } else {
+        NSLog(@"[Accessibility V0.1] output status=%d flags=%u", (int)status, (unsigned)flags);
+    }
+}
+
+static void AccessibilityProbe(CMSampleBufferRef sample) {
+    VTDecompressionSessionRef session = NULL;
+    VTDecompressionOutputCallbackRecord callback = {AccessibilityProbeOutput, NULL};
+    OSStatus status = VTDecompressionSessionCreate(kCFAllocatorDefault,
+        CMSampleBufferGetFormatDescription(sample), NULL, NULL, &callback, &session);
+    if (status != noErr || session == NULL) {
+        NSLog(@"[Accessibility V0.1] decoder creation failed: %d", (int)status);
+        return;
+    }
+    status = VTDecompressionSessionDecodeFrame(session, sample, 0, NULL, NULL);
+    NSLog(@"[Accessibility V0.1] decode submission: %d", (int)status);
+    VTDecompressionSessionFinishDelayedFrames(session);
+    VTDecompressionSessionWaitForAsynchronousFrames(session);
+    VTDecompressionSessionInvalidate(session);
+    CFRelease(session);
+}
+
 
 #if !__has_include(<libavcodec/avcodec.h>)
 #error "Missing dependencies. Please run 'python3 setup-deps.py' to fetch prebuilt libraries."
@@ -38,6 +69,7 @@ extern int ff_isom_write_av1c(AVIOContext *pb, const uint8_t *buf, int size,
     
     CADisplayLink* _displayLink;
     BOOL framePacing;
+    BOOL accessibilityProbeAttempted;
 }
 
 - (void)reinitializeDisplayLayer
@@ -599,6 +631,16 @@ int DrSubmitDecodeUnit(PDECODE_UNIT decodeUnit);
 
     // Enqueue the next frame
     [self->displayLayer enqueueSampleBuffer:sampleBuffer];
+
+    // Run once per renderer, only on an independently decodable frame.
+    if (!accessibilityProbeAttempted && du->frameType == FRAME_TYPE_IDR) {
+        accessibilityProbeAttempted = YES;
+        CMSampleBufferRef probeSample = (CMSampleBufferRef)CFRetain(sampleBuffer);
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+            AccessibilityProbe(probeSample);
+            CFRelease(probeSample);
+        });
+    }
     
     if (du->frameType == FRAME_TYPE_IDR) {
         // Ensure the layer is visible now
