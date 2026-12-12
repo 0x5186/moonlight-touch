@@ -693,6 +693,16 @@ static float L3_Y;
             dx *= factor;
             dy *= factor;
         }
+        // Experimental calibrated response: only transforms current voluntary input.
+        if ([d boolForKey:@"AccessMotorAdaptive"]) {
+            double reference = fmax(80, fmin(600, [d doubleForKey:@"AccessMotorReferenceSpeed"]));
+            double ratio = hypot(dx, dy) / reference;
+            double response = 0.65 + 0.55 / (1.0 + ratio * ratio);
+            dx *= response;
+            dy *= response;
+            boost = 1.0;
+            smooth = fmax(smooth, 12 + 18 / (1 + ratio * ratio));
+        }
         double filter = fmax(0, fmin(100, [d doubleForKey:@"AccessMotorSmooth"]));
         smooth = fmax(smooth, filter);
     }

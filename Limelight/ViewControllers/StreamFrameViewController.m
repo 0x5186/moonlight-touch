@@ -47,6 +47,8 @@
 @property(nonatomic,strong) NSTimer *timer;
 @property(nonatomic) double started;
 @property(nonatomic) BOOL active;
+@property(nonatomic) double recommendedSpeed;
+@property(nonatomic,strong) UIButton *applyProfile;
 @end
 @implementation MotorCalibrationVC
 - (void)viewDidLoad {
@@ -60,8 +62,21 @@
     UIPanGestureRecognizer *pan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(pan:)]; pan.maximumNumberOfTouches = 1; [self.pad addGestureRecognizer:pan];
     self.next = [UIButton buttonWithType:UIButtonTypeSystem]; [self.next setTitle:@"Start" forState:UIControlStateNormal]; [self.next addTarget:self action:@selector(start) forControlEvents:UIControlEventTouchUpInside];
     UIButton *close = [UIButton buttonWithType:UIButtonTypeSystem]; [close setTitle:@"Close" forState:UIControlStateNormal]; [close addTarget:self action:@selector(close) forControlEvents:UIControlEventTouchUpInside];
-    UIStackView *stack = [[UIStackView alloc] initWithArrangedSubviews:@[self.info,self.pad,self.next,close]]; stack.axis = UILayoutConstraintAxisVertical; stack.spacing = 8; stack.translatesAutoresizingMaskIntoConstraints = NO; [self.view addSubview:stack];
+    self.applyProfile = [UIButton buttonWithType:UIButtonTypeSystem];
+    [self.applyProfile setTitle:@"Save experimental motor profile" forState:UIControlStateNormal];
+    [self.applyProfile addTarget:self action:@selector(saveProfile) forControlEvents:UIControlEventTouchUpInside];
+    self.applyProfile.hidden = YES;
+    UIStackView *stack = [[UIStackView alloc] initWithArrangedSubviews:@[self.info,self.pad,self.next,self.applyProfile,close]]; stack.axis = UILayoutConstraintAxisVertical; stack.spacing = 8; stack.translatesAutoresizingMaskIntoConstraints = NO; [self.view addSubview:stack];
     UILayoutGuide *g = self.view.safeAreaLayoutGuide; [NSLayoutConstraint activateConstraints:@[[stack.topAnchor constraintEqualToAnchor:g.topAnchor constant:8],[stack.bottomAnchor constraintEqualToAnchor:g.bottomAnchor constant:-8],[stack.leadingAnchor constraintEqualToAnchor:g.leadingAnchor constant:20],[stack.trailingAnchor constraintEqualToAnchor:g.trailingAnchor constant:-20],[self.pad.heightAnchor constraintGreaterThanOrEqualToConstant:80]]];
+}
+- (void)saveProfile {
+    if (self.recommendedSpeed <= 0) return;
+    NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
+    [d setDouble:self.recommendedSpeed forKey:@"AccessMotorReferenceSpeed"];
+    [d setBool:YES forKey:@"AccessMotorAdaptive"];
+    [d setBool:YES forKey:@"AccessMotorEnabled"];
+    [self.applyProfile setTitle:@"Profile saved (experimental)" forState:UIControlStateNormal];
+    self.applyProfile.enabled = NO;
 }
 - (void)close { [self.timer invalidate]; self.timer = nil; [self dismissViewControllerAnimated:YES completion:nil]; }
 - (void)viewWillDisappear:(BOOL)animated { [super viewWillDisappear:animated]; [self.timer invalidate]; self.timer = nil; self.active = NO; }
@@ -85,6 +100,10 @@
         double jitter=0; for (NSNumber *n in self.rest) jitter += n.doubleValue;
         self.info.text = [NSString stringWithFormat:@"Comfortable speed: %.0f pt/s (%lu samples)\nTracking error: %@\nHold movement: %@\nDiagnostic only. No settings changed.",median,(unsigned long)sorted.count,self.errors.count ? [NSString stringWithFormat:@"%.1f pt",sum/self.errors.count] : @"No samples",self.rest.count ? [NSString stringWithFormat:@"%.1f pt per movement event",jitter/self.rest.count] : @"No movement samples"];
         [self.next setTitle:@"Done" forState:UIControlStateNormal];
+        if (sorted.count >= 30 && self.errors.count >= 30 && median > 0) {
+            self.recommendedSpeed = fmax(80, fmin(600, median));
+            self.applyProfile.hidden = NO;
+        }
     }
 }
 - (void)pan:(UIPanGestureRecognizer *)pan {
@@ -486,6 +505,10 @@
     [a addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
     [a addAction:[UIAlertAction actionWithTitle:@"Disable" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
         [d setBool:NO forKey:@"AccessMotorEnabled"];
+        [d setBool:NO forKey:@"AccessMotorAdaptive"];
+    }]];
+    [a addAction:[UIAlertAction actionWithTitle:@"Disable adaptive profile only" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+        [d setBool:NO forKey:@"AccessMotorAdaptive"];
     }]];
     [a addAction:[UIAlertAction actionWithTitle:enabled ? @"Save (enabled)" : @"Save and enable" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
         for (NSUInteger i = 0; i < keys.count; i++) {
