@@ -9,8 +9,9 @@
 #import "VideoDecoderRenderer.h"
 #import "StreamView.h"
 @import VideoToolbox;
+@import Vision;
 
-// Accessibility V0.2: one-shot decoder health diagnostic, no input changes.
+// Accessibility V0.3: one-shot decoder and Vision health diagnostic, no input changes.
 static void AccessibilityProbeOutput(void *context, void *frameContext, OSStatus status,
                                      VTDecodeInfoFlags flags, CVImageBufferRef image,
                                      CMTime pts, CMTime duration) {
@@ -20,6 +21,7 @@ static void AccessibilityProbeOutput(void *context, void *frameContext, OSStatus
         if (status == noErr && image != NULL) {
             result[@"width"] = @(CVPixelBufferGetWidth(image));
             result[@"height"] = @(CVPixelBufferGetHeight(image));
+            result[@"image"] = (__bridge id)image;
         }
     }
 }
@@ -42,8 +44,23 @@ static NSString *AccessibilityProbe(CMSampleBufferRef sample) {
     if (status != noErr) return [NSString stringWithFormat:@"Decode failed: %d", (int)status];
     @synchronized (result) {
         if (result[@"width"] != nil) {
-            return [NSString stringWithFormat:@"Decoder OK | %@ x %@ | %.1f ms | 1 frame",
-                    result[@"width"], result[@"height"], (CACurrentMediaTime()-start)*1000.0];
+            double decodeMs = (CACurrentMediaTime()-start)*1000.0;
+            NSString *visionStatus = @"Vision unavailable";
+            if (@available(iOS 13.0, tvOS 13.0, *)) {
+                CVPixelBufferRef pixels = (__bridge CVPixelBufferRef)result[@"image"];
+                VNGenerateImageFeaturePrintRequest *request = [[VNGenerateImageFeaturePrintRequest alloc] init];
+                VNImageRequestHandler *handler = [[VNImageRequestHandler alloc] initWithCVPixelBuffer:pixels options:@{}];
+                NSError *error = nil;
+                CFTimeInterval visionStart = CACurrentMediaTime();
+                BOOL ok = [handler performRequests:@[request] error:&error];
+                double visionMs = (CACurrentMediaTime()-visionStart)*1000.0;
+                visionStatus = ok && request.results.count > 0
+                    ? [NSString stringWithFormat:@"Vision OK | %.1f ms | 1 image", visionMs]
+                    : [NSString stringWithFormat:@"Vision failed | error %ld", (long)error.code];
+                // No feature data is stored, exported, compared or sent to input handling.
+            }
+            return [NSString stringWithFormat:@"Decoder OK | %@ x %@ | %.1f ms | 1 frame\n%@",
+                    result[@"width"], result[@"height"], decodeMs, visionStatus];
         }
         return [NSString stringWithFormat:@"No decoded image | callback status: %@", result[@"status"] ?: @"none"];
     }
@@ -655,17 +672,17 @@ int DrSubmitDecodeUnit(PDECODE_UNIT decodeUnit);
             CFRelease(probeSample);
             dispatch_async(dispatch_get_main_queue(), ^{
                 if (self->accessibilityStopped) return;
-                UILabel *label = [[UILabel alloc] initWithFrame:CGRectMake(12, 12, MAX(1, self->_view.bounds.size.width - 24), 42)];
+                UILabel *label = [[UILabel alloc] initWithFrame:CGRectMake(12, 12, MAX(1, self->_view.bounds.size.width - 24), 60)];
                 label.autoresizingMask = UIViewAutoresizingFlexibleWidth;
                 label.backgroundColor = [UIColor colorWithWhite:0 alpha:0.75];
                 label.textColor = UIColor.whiteColor;
                 label.font = [UIFont systemFontOfSize:12];
-                label.numberOfLines = 2;
+                label.numberOfLines = 3;
                 label.userInteractionEnabled = NO;
-                label.text = [NSString stringWithFormat:@"Accessibility V0.2 | Read-only\n%@", diagnostic];
+                label.text = [NSString stringWithFormat:@"Accessibility V0.3 | Read-only\n%@", diagnostic];
                 self->accessibilityDiagnosticLabel = label;
                 [self->_view addSubview:label];
-                NSLog(@"[Accessibility V0.2] %@", diagnostic);
+                NSLog(@"[Accessibility V0.3] %@", diagnostic);
             });
         });
     }
