@@ -35,6 +35,18 @@
 - (NSArray<NSString *> *)mnkSlots;
 - (NSDictionary<NSString *, NSNumber *> *)mnkKeyCodes;
 - (void)syncMNKExtraLayers;
+- (NSArray<NSString *> *)padSlots;
+- (NSArray<NSString *> *)padAvailableKeys;
+- (NSArray<NSString *> *)padBindingKeysForSlot:(NSString *)slot;
+- (NSString *)padBindingNameForSlot:(NSString *)slot;
+- (BOOL)setPadBindings:(NSArray<NSString *> *)keys forSlot:(NSString *)slot;
+- (BOOL)addPadButtonForKeys:(NSArray<NSString *> *)keys;
+- (BOOL)removePadButton:(NSString *)slot;
+- (void)resetPadBindings;
+- (void)syncPadExtraLayers;
+- (void)drawPadLabels;
+- (void)clearPadLabels;
+- (void)refreshPadButtons;
 @end
 
 @implementation OnScreenControls {
@@ -71,6 +83,13 @@
     NSTimeInterval _aimTimestamp;
     CGPoint _aimFiltered;
     NSUInteger _aimGeneration;
+    NSMapTable<UITouch *, NSString *> *_padTouches;
+    NSMutableDictionary<NSString *, CALayer *> *_padExtraLayers;
+    NSMutableSet<NSString *> *_padLatched;
+    int _padFlags;
+    BOOL _padStickClick;
+    BOOL _padADS, _padFire;
+
     UITouch* _startTouch;
     UITouch* _selectTouch;
     UITouch* _r1Touch;
@@ -165,6 +184,9 @@ static float L3_Y;
     _mnkDirections = [NSSet set];
     _mnkFreeAimTouches = [NSMutableOrderedSet orderedSet];
     _mnkExtraLayers = [NSMutableDictionary dictionary];
+    _padTouches = [NSMapTable strongToStrongObjectsMapTable];
+    _padExtraLayers = [NSMutableDictionary dictionary];
+    _padLatched = [NSMutableSet set];
     _swapABXY = streamConfig.swapABXYButtons;
     
     _iPad = ([UIDevice currentDevice].userInterfaceIdiom == UIUserInterfaceIdiomPad);
@@ -212,7 +234,7 @@ static float L3_Y;
 }
 
 - (void) setLevel:(OnScreenControlsLevel)level {
-    if (_level != level && _mnkMode) {
+    if (_level != level && (_mnkMode || _level == OnScreenControlsLevelFull)) {
         [self releaseTouchInputs];
         if (level != OnScreenControlsLevelFull) {
             [self hudCancel];
@@ -243,6 +265,7 @@ static float L3_Y;
       @"Start":_startButton,@"Select":_selectButton,@"LB":_l1Button,@"RB":_r1Button,
       @"LT":_l2Button,@"RT":_r2Button,@"L3":_l3Button,@"R3":_r3Button,@"LS":_leftStickBackground} mutableCopy];
     if (_mnkMode) [buttons addEntriesFromDictionary:_mnkExtraLayers];
+    else [buttons addEntriesFromDictionary:_padExtraLayers];
     return buttons;
 }
 - (void)applyHUDLayout {
@@ -281,8 +304,8 @@ static float L3_Y;
         CALayer *layer = buttons[key]; if (!layer.superlayer) continue;
         UIButton *b = [UIButton buttonWithType:UIButtonTypeSystem];
         b.frame = layer.frame; b.accessibilityIdentifier = key;
-        [b setTitle:(_mnkMode && ![key isEqualToString:@"LS"] ? [self mnkBindingNameForSlot:key] : key) forState:UIControlStateNormal]; [b setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
-        if (_mnkMode) { b.titleLabel.adjustsFontSizeToFitWidth=YES; b.titleLabel.minimumScaleFactor=0.4; }
+        [b setTitle:(![key isEqualToString:@"LS"] ? (_mnkMode ? [self mnkBindingNameForSlot:key] : [self padBindingNameForSlot:key]) : key) forState:UIControlStateNormal]; [b setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
+        b.titleLabel.adjustsFontSizeToFitWidth=YES; b.titleLabel.minimumScaleFactor=0.4;
         b.backgroundColor = [UIColor colorWithWhite:0.3 alpha:0.8]; b.layer.borderWidth = 1; b.layer.borderColor = UIColor.whiteColor.CGColor;
         [b addTarget:self action:@selector(hudSelect:) forControlEvents:UIControlEventTouchUpInside];
         [b addGestureRecognizer:[[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(hudDrag:)]];
@@ -322,6 +345,7 @@ static float L3_Y;
 
 - (void) updateControls {
     [self clearMNKLabels];
+    [self clearPadLabels];
     switch (_level) {
         case OnScreenControlsLevelOff:
             [self hideButtons];
@@ -391,8 +415,10 @@ static float L3_Y;
             break;
     }
     [self syncMNKExtraLayers];
+    [self syncPadExtraLayers];
     [self applyHUDLayout];
     if (_mnkMode && _level == OnScreenControlsLevelFull) [self drawMNKLabels];
+    else if (_level == OnScreenControlsLevelFull) [self drawPadLabels];
 }
 
 // For GCExtendedGamepad controls we move start, select, L3, and R3 to the button
@@ -700,6 +726,166 @@ static float L3_Y;
     [_r3Button removeFromSuperlayer];
 }
 
+
+
+static double TouchSetting(NSString *key, double fallback, double minimum, double maximum) {
+    NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
+    double v = [d objectForKey:key] ? [d doubleForKey:key] : fallback;
+    return isfinite(v) ? fmax(minimum, fmin(maximum, v)) : fallback;
+}
+
+- (NSArray<NSString *> *)padAvailableKeys {
+    return @[@"A",@"B",@"X",@"Y",@"LB",@"RB",@"LT",@"RT",@"L3",@"R3",@"Up",@"Down",@"Left",@"Right",@"Start",@"Select"];
+}
+- (NSArray<NSString *> *)padValidatedKeys:(id)value {
+    NSMutableOrderedSet *result = [NSMutableOrderedSet orderedSet];
+    if ([value isKindOfClass:NSArray.class]) {
+        for (id key in value) if ([key isKindOfClass:NSString.class] && [[self padAvailableKeys] containsObject:key]) [result addObject:key];
+    }
+    return result.array;
+}
+- (NSArray<NSString *> *)padSlots {
+    NSMutableArray *slots = [@[@"A",@"B",@"X",@"Y",@"LT",@"RT",@"LB",@"RB",@"Up",@"Down",@"Left",@"Right",@"Start",@"Select"] mutableCopy];
+    NSDictionary *saved = [NSUserDefaults.standardUserDefaults dictionaryForKey:@"MoonlightTouchPadBindings1"];
+    for (NSUInteger i=1;i<=8;i++) {
+        NSString *slot=[NSString stringWithFormat:@"Extra %lu",(unsigned long)i];
+        if ([self padValidatedKeys:saved[slot]].count) [slots addObject:slot];
+    }
+    return slots;
+}
+- (NSArray<NSString *> *)padBindingKeysForSlot:(NSString *)slot {
+    NSArray *keys=[self padValidatedKeys:[NSUserDefaults.standardUserDefaults dictionaryForKey:@"MoonlightTouchPadBindings1"][slot]];
+    return keys.count ? keys : ([[self padAvailableKeys] containsObject:slot] ? @[slot] : @[]);
+}
+- (NSString *)padBindingNameForSlot:(NSString *)slot {
+    return [[self padBindingKeysForSlot:slot] componentsJoinedByString:@" + "];
+}
+- (BOOL)setPadBindings:(NSArray<NSString *> *)keys forSlot:(NSString *)slot {
+    NSArray *valid=[self padValidatedKeys:keys];
+    if (_mnkMode || _level != OnScreenControlsLevelFull || !valid.count || ![[self padSlots] containsObject:slot]) return NO;
+    [self releaseTouchInputs];
+    NSUserDefaults *d=NSUserDefaults.standardUserDefaults;
+    NSMutableDictionary *map=[[d dictionaryForKey:@"MoonlightTouchPadBindings1"] mutableCopy] ?: [NSMutableDictionary dictionary];
+    map[slot]=valid; [d setObject:map forKey:@"MoonlightTouchPadBindings1"];
+    if (_visible) [self updateControls];
+    return YES;
+}
+- (BOOL)addPadButtonForKeys:(NSArray<NSString *> *)keys {
+    NSArray *valid=[self padValidatedKeys:keys];
+    if (_mnkMode || _level != OnScreenControlsLevelFull || !valid.count) return NO;
+    NSUserDefaults *d=NSUserDefaults.standardUserDefaults;
+    NSMutableDictionary *map=[[d dictionaryForKey:@"MoonlightTouchPadBindings1"] mutableCopy] ?: [NSMutableDictionary dictionary];
+    for (NSUInteger i=1;i<=8;i++) {
+        NSString *slot=[NSString stringWithFormat:@"Extra %lu",(unsigned long)i];
+        if ([self padValidatedKeys:map[slot]].count) continue;
+        [self releaseTouchInputs]; map[slot]=valid; [d setObject:map forKey:@"MoonlightTouchPadBindings1"];
+        if (_visible) [self updateControls];
+        return YES;
+    }
+    return NO;
+}
+- (BOOL)removePadButton:(NSString *)slot {
+    if (_mnkMode || ![slot hasPrefix:@"Extra "] || ![[self padSlots] containsObject:slot]) return NO;
+    [self releaseTouchInputs];
+    NSUserDefaults *d=NSUserDefaults.standardUserDefaults;
+    NSMutableDictionary *map=[[d dictionaryForKey:@"MoonlightTouchPadBindings1"] mutableCopy];
+    [map removeObjectForKey:slot]; [d setObject:map forKey:@"MoonlightTouchPadBindings1"];
+    NSMutableDictionary *layout=[[d dictionaryForKey:[self hudLayoutKey]] mutableCopy];
+    if (layout) { [layout removeObjectForKey:slot]; [d setObject:layout forKey:[self hudLayoutKey]]; }
+    if (_visible) [self updateControls];
+    return YES;
+}
+- (void)resetPadBindings {
+    [self releaseTouchInputs];
+    NSUserDefaults *d=NSUserDefaults.standardUserDefaults;
+    NSMutableDictionary *layout=[[d dictionaryForKey:@"MoonlightTouchHUD1"] mutableCopy];
+    for (NSString *slot in [layout.allKeys copy]) if ([slot hasPrefix:@"Extra "]) [layout removeObjectForKey:slot];
+    if (layout) [d setObject:layout forKey:@"MoonlightTouchHUD1"];
+    [d removeObjectForKey:@"MoonlightTouchPadBindings1"];
+    if (_visible) [self updateControls];
+}
+- (void)syncPadExtraLayers {
+    for (CALayer *layer in _padExtraLayers.allValues) [layer removeFromSuperlayer];
+    [_padExtraLayers removeAllObjects];
+    if (_mnkMode || _level != OnScreenControlsLevelFull) return;
+    CGSize size=_view.bounds.size;
+    if (size.width<=0 || size.height<=0) return;
+    CGFloat side=MIN(48,MIN(size.width,size.height)*0.14);
+    NSUInteger index=0;
+    for (NSString *slot in [self padSlots]) {
+        if (![slot hasPrefix:@"Extra "]) continue;
+        CALayer *layer=[CALayer layer]; layer.bounds=CGRectMake(0,0,side,side);
+        layer.position=CGPointMake(size.width*(0.39+0.075*(index%4)),size.height*(0.22+0.15*(index/4)));
+        _padExtraLayers[slot]=layer; [_view.layer addSublayer:layer]; index++;
+    }
+}
+- (void)clearPadLabels {
+    for (CALayer *layer in [self hudButtons].allValues) {
+        for (CALayer *sub in [layer.sublayers copy]) {
+            if ([sub.name isEqualToString:@"MoonlightPadLabel"]) {
+                [sub removeFromSuperlayer]; layer.backgroundColor=nil; layer.borderColor=nil; layer.borderWidth=0; layer.cornerRadius=0;
+            }
+        }
+    }
+}
+- (void)drawPadLabels {
+    NSDictionary *buttons=[self hudButtons];
+    [CATransaction begin]; [CATransaction setDisableActions:YES];
+    for (NSString *slot in [self padSlots]) {
+        CALayer *layer=buttons[slot]; if (!layer.superlayer) continue;
+        NSString *name=[self padBindingNameForSlot:slot];
+        if ([name isEqualToString:slot]) continue;
+        layer.contents=nil; layer.backgroundColor=[UIColor colorWithWhite:0 alpha:0.35].CGColor;
+        layer.borderColor=UIColor.whiteColor.CGColor; layer.borderWidth=1;
+        layer.cornerRadius=MIN(layer.bounds.size.width,layer.bounds.size.height)/3;
+        CATextLayer *label=[CATextLayer layer]; label.name=@"MoonlightPadLabel";
+        label.string=name; label.fontSize=MAX(5,MIN(15,layer.bounds.size.width/MAX(2.0,name.length*0.65)));
+        label.alignmentMode=kCAAlignmentCenter; label.foregroundColor=UIColor.whiteColor.CGColor;
+        label.contentsScale=UIScreen.mainScreen.scale;
+        label.frame=CGRectMake(0,(layer.bounds.size.height-label.fontSize*1.35)/2,layer.bounds.size.width,label.fontSize*1.35);
+        [layer addSublayer:label];
+    }
+    [CATransaction commit];
+}
+- (BOOL)padIsDpad:(NSString *)slot {
+    return [@[@"Up",@"Down",@"Left",@"Right"] containsObject:slot ?: @""];
+}
+- (NSString *)padSlotAtPoint:(CGPoint)p dpadOnly:(BOOL)dpadOnly {
+    NSDictionary *buttons=[self hudButtons];
+    NSArray *slots=[self padSlots];
+    // Extra buttons are drawn above the base HUD.
+    for (NSString *slot in [slots reverseObjectEnumerator]) {
+        if (dpadOnly && ![self padIsDpad:slot]) continue;
+        CALayer *layer=buttons[slot];
+        if (layer.superlayer && CGRectContainsPoint(layer.frame,p)) return slot;
+    }
+    return nil;
+}
+- (BOOL)padSlotLatches:(NSString *)slot {
+    return [slot isEqualToString:@"LT"] && [NSUserDefaults.standardUserDefaults boolForKey:@"TouchPadToggleADS"];
+}
+- (void)refreshPadButtons {
+    NSDictionary *flags=@{@"A":@(A_FLAG),@"B":@(B_FLAG),@"X":@(X_FLAG),@"Y":@(Y_FLAG),
+        @"LB":@(LB_FLAG),@"RB":@(RB_FLAG),@"L3":@(LS_CLK_FLAG),@"R3":@(RS_CLK_FLAG),
+        @"Up":@(UP_FLAG),@"Down":@(DOWN_FLAG),@"Left":@(LEFT_FLAG),@"Right":@(RIGHT_FLAG),
+        @"Start":@(PLAY_FLAG),@"Select":@(BACK_FLAG)};
+    NSMutableSet *slots=[_padLatched mutableCopy];
+    for (NSString *slot in _padTouches.objectEnumerator) if (![self padSlotLatches:slot]) [slots addObject:slot];
+    int next=_padStickClick ? LS_CLK_FLAG : 0;
+    BOOL ads=NO, fire=NO;
+    for (NSString *slot in slots) for (NSString *key in [self padBindingKeysForSlot:slot]) {
+        next |= [flags[key] intValue];
+        if ([key isEqualToString:@"LT"]) ads=YES;
+        if ([key isEqualToString:@"RT"]) fire=YES;
+    }
+    int released=_padFlags & ~next, pressed=next & ~_padFlags;
+    if (released) [_controllerSupport clearButtonFlag:_controller flags:released];
+    if (pressed) [_controllerSupport setButtonFlag:_controller flags:pressed];
+    _padFlags=next; _padADS=ads; _padFire=fire;
+    unsigned char left=ads ? (unsigned char)lround(255*TouchSetting(@"TouchPadLTStrength",100,1,100)/100) : 0;
+    unsigned char right=fire ? (unsigned char)lround(255*TouchSetting(@"TouchPadRTStrength",100,1,100)/100) : 0;
+    [_controllerSupport updateTriggers:_controller left:left right:right];
+}
 
 // MNK uses standard Moonlight remote input APIs, with simultaneous bindings per button.
 - (NSArray<NSString *> *)mnkSlots {
@@ -1071,7 +1257,11 @@ static float L3_Y;
     } else {
         NSMutableSet *active=[NSMutableSet setWithArray:_deadTouches];
         for (id touch in @[_aTouch ?: NSNull.null,_bTouch ?: NSNull.null,_xTouch ?: NSNull.null,_yTouch ?: NSNull.null,_dpadTouch ?: NSNull.null,_lsTouch ?: NSNull.null,_rsTouch ?: NSNull.null,_startTouch ?: NSNull.null,_selectTouch ?: NSNull.null,_l1Touch ?: NSNull.null,_r1Touch ?: NSNull.null,_l2Touch ?: NSNull.null,_r2Touch ?: NSNull.null,_l3Touch ?: NSNull.null,_r3Touch ?: NSNull.null]) if (touch != NSNull.null) [active addObject:touch];
+        for (UITouch *touch in _padTouches.keyEnumerator) [active addObject:touch];
+        [_padLatched removeAllObjects]; _padStickClick=NO;
         [self handleTouchUpEvent:active];
+        [_padTouches removeAllObjects];
+        if (_level == OnScreenControlsLevelFull) [self refreshPadButtons];
         [self resetRelativeAim];
         if (_controller && (_controller.lastButtonFlags || _controller.lastLeftTrigger || _controller.lastRightTrigger || _controller.lastLeftStickX || _controller.lastLeftStickY || _controller.lastRightStickX || _controller.lastRightStickY)) {
             [_controllerSupport clearButtonFlag:_controller flags:_controller.lastButtonFlags];
@@ -1102,40 +1292,58 @@ static float L3_Y;
 }
 
 - (void)updateRelativeAim:(UITouch *)touch {
-    CGPoint p = [touch locationInView:_view];
-    double dt = fmax(0.004, fmin(0.05, touch.timestamp - _aimTimestamp));
-    double dx = (p.x - _aimPrevious.x) / dt;
-    double dy = (p.y - _aimPrevious.y) / dt;
-    _aimPrevious = p;
-    _aimTimestamp = touch.timestamp;
-    NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
-    double h = [d objectForKey:@"TouchAimH"] ? [d doubleForKey:@"TouchAimH"] : 60;
-    double v = [d objectForKey:@"TouchAimV"] ? [d doubleForKey:@"TouchAimV"] : 40;
-    double ads = [d objectForKey:@"TouchAimADS"] ? [d doubleForKey:@"TouchAimADS"] : 30;
-    double smooth = [d objectForKey:@"TouchAimSmooth"] ? [d doubleForKey:@"TouchAimSmooth"] : 15;
-    double accel = [d objectForKey:@"TouchAimAccel"] ? [d doubleForKey:@"TouchAimAccel"] : 10;
-    double boost = 1 + accel / 100 * fmin(2, hypot(dx, dy) / 600);
-    if (_l2Touch) {
-        h = [d objectForKey:@"TouchAimADSH"] ? [d doubleForKey:@"TouchAimADSH"] : h * ads / 100;
-        v = [d objectForKey:@"TouchAimADSV"] ? [d doubleForKey:@"TouchAimADSV"] : v * ads / 100;
-        smooth = [d objectForKey:@"TouchAimADSSmooth"] ? [d doubleForKey:@"TouchAimADSSmooth"] : smooth;
+    CGPoint p=[touch locationInView:_view];
+    double dt=fmax(0.004,fmin(0.20,touch.timestamp-_aimTimestamp));
+    double dx=(p.x-_aimPrevious.x)/dt, dy=(p.y-_aimPrevious.y)/dt;
+    _aimPrevious=p; _aimTimestamp=touch.timestamp;
+    double h=TouchSetting(@"TouchAimH",60,0,250), v=TouchSetting(@"TouchAimV",40,0,250);
+    double ads=TouchSetting(@"TouchAimADS",30,0,100);
+    double smooth=TouchSetting(@"TouchAimSmooth",15,0,95);
+    double accel=TouchSetting(@"TouchAimAccel",10,0,300);
+    BOOL aiming=_padADS || _l2Touch != nil, firing=_padFire || _r2Touch != nil;
+    if (aiming) {
+        h=TouchSetting(@"TouchAimADSH",h*ads/100,0,250);
+        v=TouchSetting(@"TouchAimADSV",v*ads/100,0,250);
+        smooth=TouchSetting(@"TouchAimADSSmooth",smooth,0,95);
+        accel=TouchSetting(@"TouchAimADSAccel",accel,0,300);
     }
-    double scale = 1;
-    double x = dx * h / 100 * scale * boost / 600;
-    double y = dy * v / 100 * scale * boost / 600;
-    double a = smooth / 100 * 0.8;
-    x = x * (1-a) + _aimFiltered.x * a;
-    y = y * (1-a) + _aimFiltered.y * a;
-    double m = hypot(x,y);
-    if (m > 1) { x /= m; y /= m; }
-    _aimFiltered = CGPointMake(x,y);
-    [_controllerSupport updateRightStick:_controller x:(short)(32766*x) y:(short)(-32766*y)];
-    NSUInteger generation = ++_aimGeneration;
-    __weak OnScreenControls *weakSelf = self;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.025 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        OnScreenControls *strongSelf = weakSelf;
-        if (!strongSelf || strongSelf->_aimGeneration != generation) return;
-        strongSelf->_aimFiltered = CGPointZero;
+    double speed=hypot(dx,dy), noise=TouchSetting(@"TouchAimNoise",0,0,100);
+    if (speed<=noise) { dx=dy=0; speed=0; }
+    else if (noise>0) { double factor=(speed-noise)/speed; dx*=factor; dy*=factor; speed-=noise; }
+    double onset=TouchSetting(@"TouchAimAccelStart",150,0,1000);
+    double full=fmax(onset+1,TouchSetting(@"TouchAimAccelEnd",1200,100,3000));
+    double t=fmax(0,fmin(1,(speed-onset)/(full-onset)));
+    double boost=1+accel/100*t*t*(3-2*t);
+    double reference=TouchSetting(@"TouchAimReference",600,100,2000);
+    double x=dx*h*boost/(100*reference), y=dy*v*boost/(100*reference);
+    double curve=TouchSetting(@"TouchAimCurve",100,25,300)/100;
+    double magnitude=hypot(x,y);
+    if (magnitude>0) { double shaped=pow(fmin(1,magnitude),curve); x*=shaped/magnitude; y*=shaped/magnitude; }
+    if (firing && speed>0) {
+        double gain=TouchSetting(@"TouchAimFireGain",100,0,250)/100;
+        x*=gain; y*=gain;
+        // Optional manual swipe bias for Unity recoil tuning. No movement while idle.
+        y+=TouchSetting(@"TouchAimRecoilBias",0,-50,50)/100*fmin(1,speed/reference);
+    }
+    if ([NSUserDefaults.standardUserDefaults boolForKey:@"TouchAimInvertX"]) x=-x;
+    if ([NSUserDefaults.standardUserDefaults boolForKey:@"TouchAimInvertY"]) y=-y;
+    double alpha=smooth<=0?1:1-pow(smooth/100,dt*60);
+    x=_aimFiltered.x+(x-_aimFiltered.x)*alpha;
+    y=_aimFiltered.y+(y-_aimFiltered.y)*alpha;
+    magnitude=hypot(x,y);
+    double limit=TouchSetting(@"TouchAimMax",100,1,100)/100;
+    if (magnitude>limit) { x*=limit/magnitude; y*=limit/magnitude; magnitude=limit; }
+    _aimFiltered=CGPointMake(x,y);
+    double minimum=fmin(limit,TouchSetting(@"TouchAimMin",0,0,40)/100);
+    if (magnitude>0 && magnitude<minimum) { x*=minimum/magnitude; y*=minimum/magnitude; }
+    [_controllerSupport updateRightStick:_controller x:(short)lround(32766*x) y:(short)lround(-32766*y)];
+    NSUInteger generation=++_aimGeneration;
+    double idle=TouchSetting(@"TouchAimIdleMs",35,16,100)/1000;
+    __weak OnScreenControls *weakSelf=self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(idle*NSEC_PER_SEC)),dispatch_get_main_queue(), ^{
+        OnScreenControls *strongSelf=weakSelf;
+        if (!strongSelf || strongSelf->_aimGeneration!=generation) return;
+        strongSelf->_aimFiltered=CGPointZero;
         [strongSelf->_controllerSupport updateRightStick:strongSelf->_controller x:0 y:0];
         [strongSelf->_controllerSupport updateFinished:strongSelf->_controller];
     });
@@ -1155,11 +1363,18 @@ static float L3_Y;
         CGPoint touchLocation = [touch locationInView:_view];
         float xLoc = touchLocation.x;
         float yLoc = touchLocation.y;
-        if (_level == OnScreenControlsLevelFull && _rsTouch == nil &&
-            (touch == _aTouch || touch == _bTouch || touch == _xTouch || touch == _yTouch ||
-             touch == _startTouch || touch == _selectTouch ||
-             touch == _l1Touch || touch == _r1Touch || touch == _l2Touch ||
-             touch == _l3Touch || touch == _r3Touch)) {
+        NSString *padSlot=[_padTouches objectForKey:touch];
+        if (padSlot) {
+            buttonTouch=YES;
+            if ([self padIsDpad:padSlot]) {
+                NSString *next=[self padSlotAtPoint:touchLocation dpadOnly:YES];
+                if (next && ![next isEqualToString:padSlot]) {
+                    [_padTouches setObject:next forKey:touch]; [self refreshPadButtons]; updated=YES;
+                }
+            }
+        }
+        if (_level == OnScreenControlsLevelFull && _rsTouch == nil && padSlot &&
+            ![self padIsDpad:padSlot] && TouchSetting(@"TouchPadButtonAim",1,0,1)>0) {
             CGPoint previous = [touch previousLocationInView:_view];
             if (hypot(touchLocation.x - previous.x, touchLocation.y - previous.y) > 0.5) {
                 _rsTouch = touch;
@@ -1187,16 +1402,20 @@ static float L3_Y;
             float saturation = [movement objectForKey:@"TouchMoveSaturation"] ? [movement floatForKey:@"TouchMoveSaturation"] / 100.0f : 0.55f;
             float deadZone = [movement objectForKey:@"TouchMoveDeadZone"] ? [movement floatForKey:@"TouchMoveDeadZone"] / 100.0f : 0.05f;
             saturation = fmaxf(0.30f, fminf(1.0f, saturation));
-            deadZone = fmaxf(0.0f, fminf(0.20f, deadZone));
+            deadZone = fmaxf(0.0f, fminf(saturation-0.01f, deadZone));
             float magnitude = hypotf(xStickVal, yStickVal);
             if (magnitude <= deadZone) {
                 xStickVal = yStickVal = 0;
             } else {
-                float output = fminf(1.0f, (magnitude - deadZone) / (saturation - deadZone));
+                float output = powf(fminf(1.0f, (magnitude - deadZone) / (saturation - deadZone)), TouchSetting(@"TouchMoveCurve",100,25,300)/100);
+                float minOutput=TouchSetting(@"TouchMoveMin",0,0,50)/100;
+                output=minOutput+(1-minOutput)*output;
                 xStickVal *= output / magnitude;
                 yStickVal *= output / magnitude;
             }
             
+            if (TouchSetting(@"TouchMoveInvertX",0,0,1)>0) xStickVal=-xStickVal;
+            if (TouchSetting(@"TouchMoveInvertY",0,0,1)>0) yStickVal=-yStickVal;
             [_controllerSupport updateLeftStick:_controller x:0x7FFE * xStickVal y:0x7FFE * -yStickVal];
             
             updated = true;
@@ -1215,8 +1434,20 @@ static float L3_Y;
                 yStickVal /= magnitude;
             }
 
-            if (fabsf(xStickVal) < STICK_DEAD_ZONE) xStickVal = 0;
-            if (fabsf(yStickVal) < STICK_DEAD_ZONE) yStickVal = 0;
+            float dz=TouchSetting(@"TouchAimStickDeadZone",10,0,80)/100;
+            magnitude=hypotf(xStickVal,yStickVal);
+            if (magnitude<=dz) xStickVal=yStickVal=0;
+            else { float output=powf((magnitude-dz)/(1-dz),TouchSetting(@"TouchAimCurve",100,25,300)/100); xStickVal*=output/magnitude; yStickVal*=output/magnitude; }
+            BOOL ads=_padADS || _l2Touch!=nil;
+            float h=TouchSetting(@"TouchAimH",60,0,250), v=TouchSetting(@"TouchAimV",40,0,250);
+            float legacy=TouchSetting(@"TouchAimADS",30,0,100)/100;
+            xStickVal*= (ads ? TouchSetting(@"TouchAimADSH",h*legacy,0,250) : h)/100;
+            yStickVal*= (ads ? TouchSetting(@"TouchAimADSV",v*legacy,0,250) : v)/100;
+            if (TouchSetting(@"TouchAimInvertX",0,0,1)>0) xStickVal=-xStickVal;
+            if (TouchSetting(@"TouchAimInvertY",0,0,1)>0) yStickVal=-yStickVal;
+            magnitude=hypotf(xStickVal,yStickVal);
+            float limit=TouchSetting(@"TouchAimMax",100,1,100)/100;
+            if (magnitude>limit) { xStickVal*=limit/magnitude; yStickVal*=limit/magnitude; }
             
             [_controllerSupport updateRightStick:_controller x:0x7FFE * xStickVal y:0x7FFE * -yStickVal];
             
@@ -1283,6 +1514,17 @@ static float L3_Y;
     for (UITouch* touch in touches) {
         CGPoint touchLocation = [touch locationInView:_view];
         
+        if (_level == OnScreenControlsLevelFull) {
+            NSString *slot=[self padSlotAtPoint:touchLocation dpadOnly:NO];
+            if (slot) {
+                [_padTouches setObject:slot forKey:touch];
+                if ([self padSlotLatches:slot]) {
+                    if ([_padLatched containsObject:slot]) [_padLatched removeObject:slot];
+                    else [_padLatched addObject:slot];
+                }
+                [self refreshPadButtons]; updated=YES; continue;
+            }
+        }
         if (_aButton.superlayer != nil && [_aButton.presentationLayer hitTest:touchLocation]) {
             [_controllerSupport setButtonFlag:_controller flags:A_FLAG];
             _aTouch = touch;
@@ -1366,8 +1608,9 @@ static float L3_Y;
                 // Find elapsed time and convert to milliseconds
                 // Use (-) modifier to conversion since receiver is earlier than now
                 double l3TouchTime = [l3TouchStart timeIntervalSinceNow] * -1000.0;
-                if (l3TouchTime < STICK_CLICK_RATE) {
-                    [_controllerSupport setButtonFlag:_controller flags:LS_CLK_FLAG];
+                if (l3TouchTime < TouchSetting(@"TouchPadSprintWindow",100,0,500)) {
+                    if (_level == OnScreenControlsLevelFull) { _padStickClick=YES; [self refreshPadButtons]; }
+                    else [_controllerSupport setButtonFlag:_controller flags:LS_CLK_FLAG];
                     updated = true;
                 }
             }
@@ -1398,6 +1641,11 @@ static float L3_Y;
     BOOL updated = false;
     BOOL touched = false;
     for (UITouch* touch in touches) {
+        if ([_padTouches objectForKey:touch]) {
+            [_padTouches removeObjectForKey:touch];
+            if (touch==_rsTouch) { _rsTouch=nil; [self resetRelativeAim]; [_controllerSupport updateRightStick:_controller x:0 y:0]; }
+            [self refreshPadButtons]; updated=YES; continue;
+        }
         if (touch == _rsTouch && (touch == _aTouch || touch == _bTouch || touch == _xTouch || touch == _yTouch || touch == _dpadTouch || touch == _startTouch || touch == _selectTouch || touch == _l1Touch || touch == _r1Touch || touch == _l2Touch || touch == _r2Touch || touch == _l3Touch || touch == _r3Touch)) {
             _rsTouch = nil;
             [self resetRelativeAim];
@@ -1459,7 +1707,8 @@ static float L3_Y;
             _leftStick.position = _leftStickBackground.position;
             [CATransaction commit];
             [_controllerSupport updateLeftStick:_controller x:0 y:0];
-            [_controllerSupport clearButtonFlag:_controller flags:LS_CLK_FLAG];
+            if (_level == OnScreenControlsLevelFull) { _padStickClick=NO; [self refreshPadButtons]; }
+            else [_controllerSupport clearButtonFlag:_controller flags:LS_CLK_FLAG];
             l3TouchStart = [NSDate date];
             _lsTouch = nil;
             updated = true;

@@ -30,6 +30,14 @@
 - (void)resetMNKBindings;
 - (BOOL)addMNKButtonForKey:(NSString *)key;
 - (BOOL)removeMNKButton:(NSString *)slot;
+- (NSArray<NSString *> *)padSlots;
+- (NSArray<NSString *> *)padAvailableKeys;
+- (NSArray<NSString *> *)padBindingKeysForSlot:(NSString *)slot;
+- (NSString *)padBindingNameForSlot:(NSString *)slot;
+- (BOOL)setPadBindings:(NSArray<NSString *> *)keys forSlot:(NSString *)slot;
+- (BOOL)addPadButtonForKeys:(NSArray<NSString *> *)keys;
+- (BOOL)removePadButton:(NSString *)slot;
+- (void)resetPadBindings;
 @end
 
 static const double X1_MOUSE_SPEED_DIVISOR = 2.5;
@@ -210,6 +218,15 @@ static const double X1_MOUSE_SPEED_DIVISOR = 2.5;
 - (void)resetMNKBindings { [onScreenControls resetMNKBindings]; }
 - (BOOL)addMNKButtonForKey:(NSString *)key { return [onScreenControls addMNKButtonForKey:key]; }
 - (BOOL)removeMNKButton:(NSString *)slot { return [onScreenControls removeMNKButton:slot]; }
+
+- (NSArray<NSString *> *)hudBindingSlots { return [self isMNKMode] ? [onScreenControls mnkSlots] : [onScreenControls padSlots]; }
+- (NSArray<NSString *> *)hudAvailableKeys { return [self isMNKMode] ? [onScreenControls mnkAvailableKeys] : [onScreenControls padAvailableKeys]; }
+- (NSString *)hudBindingNameForSlot:(NSString *)slot { return [self isMNKMode] ? [onScreenControls mnkBindingNameForSlot:slot] : [onScreenControls padBindingNameForSlot:slot]; }
+- (NSArray<NSString *> *)hudBindingKeysForSlot:(NSString *)slot { return [self isMNKMode] ? [onScreenControls mnkBindingKeysForSlot:slot] : [onScreenControls padBindingKeysForSlot:slot]; }
+- (BOOL)setHUDBindings:(NSArray<NSString *> *)keys forSlot:(NSString *)slot { return [self isMNKMode] ? [onScreenControls setMNKBindings:keys forSlot:slot] : [onScreenControls setPadBindings:keys forSlot:slot]; }
+- (BOOL)addHUDButtonForKeys:(NSArray<NSString *> *)keys { return [self isMNKMode] ? [onScreenControls addMNKButtonForKeys:keys] : [onScreenControls addPadButtonForKeys:keys]; }
+- (BOOL)removeHUDButton:(NSString *)slot { return [self isMNKMode] ? [onScreenControls removeMNKButton:slot] : [onScreenControls removePadButton:slot]; }
+- (void)resetHUDBindings { if ([self isMNKMode]) [onScreenControls resetMNKBindings]; else [onScreenControls resetPadBindings]; }
 
 - (CGSize) getVideoAreaSize {
     if (self.bounds.size.width > self.bounds.size.height * streamAspectRatio) {

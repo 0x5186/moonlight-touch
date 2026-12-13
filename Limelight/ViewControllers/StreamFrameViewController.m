@@ -17,6 +17,7 @@
 #include <netinet/in.h>
 #include <arpa/inet.h>
 #include <Limelight.h>
+#include <math.h>
 
 #if TARGET_OS_TV
 #import <AVFoundation/AVDisplayCriteria.h>
@@ -45,6 +46,14 @@
 - (void)resetMNKBindings;
 - (BOOL)addMNKButtonForKey:(NSString *)key;
 - (BOOL)removeMNKButton:(NSString *)slot;
+- (NSArray<NSString *> *)hudBindingSlots;
+- (NSArray<NSString *> *)hudAvailableKeys;
+- (NSString *)hudBindingNameForSlot:(NSString *)slot;
+- (NSArray<NSString *> *)hudBindingKeysForSlot:(NSString *)slot;
+- (BOOL)setHUDBindings:(NSArray<NSString *> *)keys forSlot:(NSString *)slot;
+- (BOOL)addHUDButtonForKeys:(NSArray<NSString *> *)keys;
+- (BOOL)removeHUDButton:(NSString *)slot;
+- (void)resetHUDBindings;
 @end
 
 #if !TARGET_OS_TV
@@ -58,9 +67,9 @@
 @implementation TouchMNKBindingsController
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title=self.choosingKey ? (self.slot ? [NSString stringWithFormat:@"Bind %@",self.slot] : @"Add HUD button") : @"Key Bindings";
+    self.title=self.choosingKey ? (self.slot ? [NSString stringWithFormat:@"Bind %@",self.slot] : @"Add HUD button") : ([self.streamView isMNKMode] ? @"Key Bindings" : @"Controller Bindings");
     if (self.choosingKey) {
-        NSArray *existing=self.slot ? [self.streamView mnkBindingKeysForSlot:self.slot] : @[];
+        NSArray *existing=self.slot ? [self.streamView hudBindingKeysForSlot:self.slot] : @[];
         self.selectedKeys=[NSMutableOrderedSet orderedSetWithArray:existing ?: @[]];
         self.navigationItem.rightBarButtonItem=[[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemSave target:self action:@selector(saveKeys)];
         [self refreshKeySelection];
@@ -81,17 +90,17 @@
 - (void)saveKeys {
     if (!self.selectedKeys.count) return;
     NSArray *keys=[self.selectedKeys.array copy];
-    BOOL ok=self.slot ? [self.streamView setMNKBindings:keys forSlot:self.slot] : [self.streamView addMNKButtonForKeys:keys];
+    BOOL ok=self.slot ? [self.streamView setHUDBindings:keys forSlot:self.slot] : [self.streamView addHUDButtonForKeys:keys];
     if (ok) [self.navigationController popViewControllerAnimated:YES];
-    else [self showError:@"Could not save these keys. Check that MNK mode is active and that fewer than 8 extra buttons exist."];
+    else [self showError:@"Could not save these bindings. Check that Full controls are active and that fewer than 8 extra buttons exist."];
 }
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return self.choosingKey ? 1 : 2; }
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
-    if (self.choosingKey) return [self.streamView mnkAvailableKeys].count;
-    return section==0 ? [self.streamView mnkSlots].count : 2;
+    if (self.choosingKey) return [self.streamView hudAvailableKeys].count;
+    return section==0 ? [self.streamView hudBindingSlots].count : 2;
 }
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
-    if (self.choosingKey) return @"Select one or more keys, mouse buttons or wheel steps, then tap Save. Selected keys are held together until release; wheel steps fire once per press.";
+    if (self.choosingKey) return [self.streamView isMNKMode] ? @"Select one or more keys, mouse buttons or wheel steps, then tap Save. Selected keys are held together until release; wheel steps fire once per press." : @"Select one or more controller buttons or triggers. All are held together until release. LT can optionally latch in Controller Settings.";
     return section==1 ? @"Add up to 8 extra buttons. Swipe an extra button left to delete it. Use Edit HUD to move and resize buttons. Reset restores the default bindings and removes extras." : nil;
 }
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
@@ -104,13 +113,13 @@
     if (@available(iOS 13.0, *)) cell.textLabel.textColor=UIColor.labelColor;
     else cell.textLabel.textColor=UIColor.blackColor;
     if (self.choosingKey) {
-        NSString *key=[self.streamView mnkAvailableKeys][indexPath.row];
+        NSString *key=[self.streamView hudAvailableKeys][indexPath.row];
         cell.textLabel.text=key;
         if ([self.selectedKeys containsObject:key]) cell.accessoryType=UITableViewCellAccessoryCheckmark;
     } else if (indexPath.section==0) {
-        NSString *slot=[self.streamView mnkSlots][indexPath.row];
+        NSString *slot=[self.streamView hudBindingSlots][indexPath.row];
         cell.textLabel.text=slot;
-        cell.detailTextLabel.text=[self.streamView mnkBindingNameForSlot:slot];
+        cell.detailTextLabel.text=[self.streamView hudBindingNameForSlot:slot];
         cell.accessoryType=UITableViewCellAccessoryDisclosureIndicator;
     } else {
         cell.textLabel.text=indexPath.row==0 ? @"+ Add HUD button" : @"Reset bindings";
@@ -126,7 +135,7 @@
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
     if (self.choosingKey) {
-        NSArray *keys=[self.streamView mnkAvailableKeys];
+        NSArray *keys=[self.streamView hudAvailableKeys];
         if (indexPath.row>=keys.count) return;
         NSString *key=keys[indexPath.row];
         if ([self.selectedKeys containsObject:key]) [self.selectedKeys removeObject:key];
@@ -138,17 +147,17 @@
     if (indexPath.section==1 && indexPath.row==1) {
         UIAlertController *a=[UIAlertController alertControllerWithTitle:@"Reset bindings?" message:@"Restore the 14 default bindings and remove all extra buttons." preferredStyle:UIAlertControllerStyleAlert];
         [a addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
-        [a addAction:[UIAlertAction actionWithTitle:@"Reset" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action){ [self.streamView resetMNKBindings]; [self.tableView reloadData]; }]];
+        [a addAction:[UIAlertAction actionWithTitle:@"Reset" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action){ [self.streamView resetHUDBindings]; [self.tableView reloadData]; }]];
         [self presentViewController:a animated:YES completion:nil];
         return;
     }
     if (indexPath.section==1) { [self addButton]; return; }
-    NSArray *slots=[self.streamView mnkSlots];
+    NSArray *slots=[self.streamView hudBindingSlots];
     if (indexPath.row>=slots.count) return;
     [self openKeyPickerForSlot:slots[indexPath.row]];
 }
 - (void)addButton {
-    if ([self.streamView mnkSlots].count>=22) { [self showError:@"Maximum of 8 extra buttons. Delete one to add another."]; return; }
+    if ([self.streamView hudBindingSlots].count>=22) { [self showError:@"Maximum of 8 extra buttons. Delete one to add another."]; return; }
     [self openKeyPickerForSlot:nil];
 }
 - (void)openKeyPickerForSlot:(NSString *)slot {
@@ -158,13 +167,117 @@
 }
 - (BOOL)tableView:(UITableView *)tableView canEditRowAtIndexPath:(NSIndexPath *)indexPath {
     if (self.choosingKey || indexPath.section!=0) return NO;
-    NSArray *slots=[self.streamView mnkSlots];
+    NSArray *slots=[self.streamView hudBindingSlots];
     return indexPath.row<slots.count && [slots[indexPath.row] hasPrefix:@"Extra "];
 }
 - (void)tableView:(UITableView *)tableView commitEditingStyle:(UITableViewCellEditingStyle)style forRowAtIndexPath:(NSIndexPath *)indexPath {
     if (style!=UITableViewCellEditingStyleDelete || ![self tableView:tableView canEditRowAtIndexPath:indexPath]) return;
-    NSString *slot=[self.streamView mnkSlots][indexPath.row];
-    if ([self.streamView removeMNKButton:slot]) [tableView reloadData];
+    NSString *slot=[self.streamView hudBindingSlots][indexPath.row];
+    if ([self.streamView removeHUDButton:slot]) [tableView reloadData];
+}
+@end
+
+@interface TouchControllerTuningController : UITableViewController
+@property (nonatomic) BOOL movementOnly;
+@property (nonatomic, strong) NSArray<NSDictionary *> *groups;
+@end
+@implementation TouchControllerTuningController
+// Each setting is key, title, default, min, max, suffix. Switches use 0/1 with suffix "switch".
+- (NSArray *)aimGroups {
+    NSUserDefaults *d=NSUserDefaults.standardUserDefaults;
+    double h=[d objectForKey:@"TouchAimH"]?[d doubleForKey:@"TouchAimH"]:60;
+    double v=[d objectForKey:@"TouchAimV"]?[d doubleForKey:@"TouchAimV"]:40;
+    double ads=[d objectForKey:@"TouchAimADS"]?[d doubleForKey:@"TouchAimADS"]:30;
+    NSNumber *smooth=[d objectForKey:@"TouchAimSmooth"] ?: @15;
+    NSNumber *accel=[d objectForKey:@"TouchAimAccel"] ?: @10;
+    return @[
+      @{@"title":@"Aim mode and sensitivity", @"footer":@"Relative swipe uses finger speed; floating stick uses distance from the touch anchor. Settings with % are normalized stick values, not degrees.",
+        @"rows":@[@[@"TouchAimFloating",@"Floating stick (off = relative swipe)",@0,@0,@1,@"switch"],@[@"TouchAimH",@"Horizontal sensitivity",@60,@0,@250,@"%"],@[@"TouchAimV",@"Vertical sensitivity",@40,@0,@250,@"%"],@[@"TouchAimInvertX",@"Invert horizontal",@0,@0,@1,@"switch"],@[@"TouchAimInvertY",@"Invert vertical",@0,@0,@1,@"switch"],@[@"TouchAimCurve",@"Response curve",@100,@25,@300,@"%"],@[@"TouchAimMax",@"Maximum stick output",@100,@1,@100,@"%"],@[@"TouchAimStickDeadZone",@"Floating stick dead zone",@10,@0,@80,@"%"]]},
+      @{@"title":@"Relative swipe precision", @"footer":@"Higher smoothing reduces jitter but adds delay. Curve above 100% favors fine control. Minimum output can compensate for a game's own stick dead zone.",
+        @"rows":@[@[@"TouchAimSmooth",@"Smoothing",@15,@0,@95,@"%"],@[@"TouchAimNoise",@"Ignore very slow motion",@0,@0,@100,@" pt/s"],@[@"TouchAimReference",@"Reference swipe speed",@600,@100,@2000,@" pt/s"],@[@"TouchAimMin",@"Minimum nonzero output",@0,@0,@40,@"%"],@[@"TouchAimIdleMs",@"Return-to-center delay",@35,@16,@100,@" ms"]]},
+      @{@"title":@"Swipe acceleration", @"footer":@"Slow swipes use base sensitivity. Above the start speed, gain ramps smoothly up to 1 + acceleration/100. End speed must be above start speed (automatically enforced).",
+        @"rows":@[@[@"TouchAimAccel",@"Acceleration gain",@10,@0,@300,@"%"],@[@"TouchAimAccelStart",@"Acceleration starts at",@150,@0,@1000,@" pt/s"],@[@"TouchAimAccelEnd",@"Full acceleration at",@1200,@100,@3000,@" pt/s"]]},
+      @{@"title":@"ADS (LT)", @"footer":@"Independent aim settings when the virtual left trigger is active, including remapped buttons.",
+        @"rows":@[@[@"TouchAimADSH",@"ADS horizontal",@(h*ads/100),@0,@250,@"%"],@[@"TouchAimADSV",@"ADS vertical",@(v*ads/100),@0,@250,@"%"],@[@"TouchAimADSSmooth",@"ADS smoothing",smooth,@0,@95,@"%"],@[@"TouchAimADSAccel",@"ADS acceleration",accel,@0,@300,@"%"]]},
+      @{@"title":@"Firing (RT) / Unity testing", @"footer":@"Optional sensitivity and signed vertical bias only during an active relative swipe while RT is held. Positive bias points down before axis inversion. Zero bias disables it; no automatic movement when idle.",
+        @"rows":@[@[@"TouchAimFireGain",@"Firing sensitivity multiplier",@100,@0,@250,@"%"],@[@"TouchAimRecoilBias",@"Vertical swipe bias",@0,@-50,@50,@"%"]]},
+      @{@"title":@"Touch buttons", @"footer":@"Enable swipe aiming while holding HUD buttons, or use a separate aim finger. LT latch applies to the LT HUD slot. Trigger strengths apply to all bindings.",
+        @"rows":@[@[@"TouchPadButtonAim",@"Aim by swiping on buttons",@1,@0,@1,@"switch"],@[@"TouchPadToggleADS",@"Toggle LT instead of hold",@0,@0,@1,@"switch"],@[@"TouchPadLTStrength",@"LT trigger strength",@100,@1,@100,@"%"],@[@"TouchPadRTStrength",@"RT trigger strength",@100,@1,@100,@"%"]]}
+    ];
+}
+- (NSArray *)movementGroups {
+    return @[@{@"title":@"Left stick", @"footer":@"Dead zone ignores small motion. Saturation is the distance needed for full speed; it is always above the dead zone. Curve above 100% favors walking precision.",
+       @"rows":@[@[@"TouchMoveSaturation",@"Saturation",@55,@30,@100,@"%"],@[@"TouchMoveDeadZone",@"Dead zone",@5,@0,@80,@"%"],@[@"TouchMoveCurve",@"Response curve",@100,@25,@300,@"%"],@[@"TouchMoveMin",@"Minimum movement",@0,@0,@50,@"%"],@[@"TouchMoveInvertX",@"Invert movement X",@0,@0,@1,@"switch"],@[@"TouchMoveInvertY",@"Invert movement Y",@0,@0,@1,@"switch"],@[@"TouchPadSprintWindow",@"Double tap L3 window (0 = off)",@100,@0,@500,@" ms"]]}];
+}
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.title=self.movementOnly ? @"Movement Settings" : @"Controller Settings";
+    self.groups=self.movementOnly ? [self movementGroups] : [self aimGroups];
+    self.navigationItem.rightBarButtonItem=[[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemDone target:self action:@selector(closeTuning)];
+    self.navigationItem.leftBarButtonItem=[[UIBarButtonItem alloc] initWithTitle:@"Reset" style:UIBarButtonItemStylePlain target:self action:@selector(resetTuning)];
+}
+- (void)closeTuning { [self dismissViewControllerAnimated:YES completion:nil]; }
+- (void)resetTuning {
+    UIAlertController *a=[UIAlertController alertControllerWithTitle:@"Reset settings?" message:@"Restore defaults for this page." preferredStyle:UIAlertControllerStyleAlert];
+    [a addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
+    [a addAction:[UIAlertAction actionWithTitle:@"Reset" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action){
+        NSUserDefaults *d=NSUserDefaults.standardUserDefaults;
+        for (NSDictionary *group in self.groups) for (NSArray *row in group[@"rows"]) [d removeObjectForKey:row[0]];
+        if (!self.movementOnly) [d removeObjectForKey:@"TouchAimADS"];
+        self.groups=self.movementOnly ? [self movementGroups] : [self aimGroups];
+        [self.tableView reloadData];
+    }]];
+    [self presentViewController:a animated:YES completion:nil];
+}
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return self.groups.count; }
+- (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section { return [self.groups[section][@"rows"] count]; }
+- (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section { return self.groups[section][@"title"]; }
+- (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section { return self.groups[section][@"footer"]; }
+- (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
+    NSArray *row=self.groups[indexPath.section][@"rows"][indexPath.row];
+    NSUserDefaults *d=NSUserDefaults.standardUserDefaults;
+    double value=[d objectForKey:row[0]]?[d doubleForKey:row[0]]:[row[2] doubleValue];
+    value=fmax([row[3] doubleValue],fmin([row[4] doubleValue],value));
+    UITableViewCell *cell=[[UITableViewCell alloc] initWithStyle:UITableViewCellStyleValue1 reuseIdentifier:nil];
+    cell.textLabel.text=row[1]; cell.textLabel.numberOfLines=2; cell.textLabel.adjustsFontSizeToFitWidth=YES;
+    if ([row[5] isEqualToString:@"switch"]) {
+        UISwitch *toggle=[[UISwitch alloc] init]; toggle.on=value>0;
+        toggle.accessibilityIdentifier=row[0]; toggle.accessibilityLabel=row[1];
+        [toggle addTarget:self action:@selector(toggleChanged:) forControlEvents:UIControlEventValueChanged];
+        cell.accessoryView=toggle; cell.selectionStyle=UITableViewCellSelectionStyleNone;
+    } else {
+        cell.detailTextLabel.text=[NSString stringWithFormat:@"%.0f%@",value,row[5]];
+        cell.accessoryType=UITableViewCellAccessoryDisclosureIndicator;
+    }
+    return cell;
+}
+- (void)toggleChanged:(UISwitch *)toggle { [NSUserDefaults.standardUserDefaults setBool:toggle.on forKey:toggle.accessibilityIdentifier]; }
+- (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
+    [tableView deselectRowAtIndexPath:indexPath animated:YES];
+    NSArray *row=self.groups[indexPath.section][@"rows"][indexPath.row];
+    if ([row[5] isEqualToString:@"switch"]) return;
+    NSUserDefaults *d=NSUserDefaults.standardUserDefaults;
+    double value=[d objectForKey:row[0]]?[d doubleForKey:row[0]]:[row[2] doubleValue];
+    UIAlertController *a=[UIAlertController alertControllerWithTitle:row[1] message:[NSString stringWithFormat:@"Range: %@ to %@%@. Default: %@%@",row[3],row[4],row[5],row[2],row[5]] preferredStyle:UIAlertControllerStyleAlert];
+    [a addTextFieldWithConfigurationHandler:^(UITextField *field){ field.keyboardType=UIKeyboardTypeNumbersAndPunctuation; field.text=[NSString stringWithFormat:@"%.0f",value]; }];
+    [a addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
+    [a addAction:[UIAlertAction actionWithTitle:@"Default" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){ [d removeObjectForKey:row[0]]; self.groups=self.movementOnly?[self movementGroups]:[self aimGroups]; [self.tableView reloadData]; }]];
+    __weak UIAlertController *weakAlert=a;
+    [a addAction:[UIAlertAction actionWithTitle:@"Save" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){
+        NSString *s=[weakAlert.textFields.firstObject.text stringByReplacingOccurrencesOfString:@"," withString:@"."];
+        NSScanner *scanner=[NSScanner scannerWithString:s ?: @""]; double n=0;
+        if ([scanner scanDouble:&n] && scanner.isAtEnd && isfinite(n)) {
+            [d setDouble:fmax([row[3] doubleValue],fmin([row[4] doubleValue],n)) forKey:row[0]];
+            if ([row[0] isEqualToString:@"TouchMoveDeadZone"] || [row[0] isEqualToString:@"TouchMoveSaturation"]) {
+                double dead=[d objectForKey:@"TouchMoveDeadZone"]?[d doubleForKey:@"TouchMoveDeadZone"]:5;
+                double sat=[d objectForKey:@"TouchMoveSaturation"]?[d doubleForKey:@"TouchMoveSaturation"]:55;
+                if (dead>=sat) [d setDouble:sat-1 forKey:@"TouchMoveDeadZone"];
+            }
+            self.groups=self.movementOnly?[self movementGroups]:[self aimGroups];
+            [self.tableView reloadData];
+        }
+    }]];
+    [self presentViewController:a animated:YES completion:nil];
 }
 @end
 #endif
@@ -504,69 +617,21 @@
 }
 
 #if !TARGET_OS_TV
-- (void)showMovementSettings {
-    NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
-    UIAlertController *a = [UIAlertController alertControllerWithTitle:@"Movement Settings"
-        message:@"Left stick saturation (30–100%) and dead zone (0–20%). Linear response."
-        preferredStyle:UIAlertControllerStyleAlert];
-    NSArray *keys = @[@"TouchMoveSaturation", @"TouchMoveDeadZone"];
-    NSArray *defaults = @[@55, @5];
-    NSArray *names = @[@"Saturation (%)", @"Dead zone (%)"];
-    for (NSUInteger i = 0; i < keys.count; i++) {
-        [a addTextFieldWithConfigurationHandler:^(UITextField *f) {
-            f.keyboardType = UIKeyboardTypeNumberPad;
-            f.placeholder = names[i];
-            f.text = [([d objectForKey:keys[i]] ?: defaults[i]) stringValue];
-        }];
-    }
-    [a addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
-    [a addAction:[UIAlertAction actionWithTitle:@"Reset" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
-        for (NSString *key in keys) [d removeObjectForKey:key];
-    }]];
-    [a addAction:[UIAlertAction actionWithTitle:@"Save" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
-        for (NSUInteger i = 0; i < keys.count; i++) {
-            NSString *value = a.textFields[i].text;
-            if (value.length == 0 || [value rangeOfCharacterFromSet:NSCharacterSet.decimalDigitCharacterSet.invertedSet].location != NSNotFound) continue;
-            double minimum = i == 0 ? 30 : 0;
-            double maximum = i == 0 ? 100 : 20;
-            [d setDouble:fmax(minimum, fmin(maximum, value.doubleValue)) forKey:keys[i]];
-        }
-    }]];
-    [self presentViewController:a animated:YES completion:nil];
+- (void)showControllerTuning:(BOOL)movementOnly {
+    [_streamView releaseTouchInputs];
+    TouchControllerTuningController *editor=[[TouchControllerTuningController alloc] initWithStyle:UITableViewStyleGrouped];
+    editor.movementOnly=movementOnly;
+    UINavigationController *nav=[[UINavigationController alloc] initWithRootViewController:editor];
+    nav.modalPresentationStyle=UIModalPresentationFullScreen;
+    [self presentViewController:nav animated:YES completion:nil];
 }
-
-- (void)showTouchAimSettings {
-    NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
-    UIAlertController *a = [UIAlertController alertControllerWithTitle:@"Touch Aim" message:@"Select a mode or adjust sensitivity (0–100)." preferredStyle:UIAlertControllerStyleAlert];
-    [a addAction:[UIAlertAction actionWithTitle:@"Relative Touch Aim" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){ [d setBool:NO forKey:@"TouchAimFloating"]; }]];
-    [a addAction:[UIAlertAction actionWithTitle:@"Floating Stick" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){ [d setBool:YES forKey:@"TouchAimFloating"]; }]];
-    NSArray *names = @[@"Horizontal", @"Vertical", @"ADS Horizontal", @"ADS Vertical", @"ADS Smoothing", @"Smoothing", @"Acceleration"];
-    NSArray *keys = @[@"TouchAimH", @"TouchAimV", @"TouchAimADSH", @"TouchAimADSV", @"TouchAimADSSmooth", @"TouchAimSmooth", @"TouchAimAccel"];
-    double oldADS = [d objectForKey:@"TouchAimADS"] ? [d doubleForKey:@"TouchAimADS"] : 30;
-    double oldH = [d objectForKey:@"TouchAimH"] ? [d doubleForKey:@"TouchAimH"] : 60;
-    double oldV = [d objectForKey:@"TouchAimV"] ? [d doubleForKey:@"TouchAimV"] : 40;
-    NSNumber *oldSmooth = [d objectForKey:@"TouchAimSmooth"] ?: @15;
-    NSArray *defaults = @[@60,@40,@(oldH*oldADS/100),@(oldV*oldADS/100),oldSmooth,@15,@10];
-    for (NSUInteger i=0;i<keys.count;i++) {
-        [a addAction:[UIAlertAction actionWithTitle:names[i] style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.4*NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-                UIAlertController *b = [UIAlertController alertControllerWithTitle:names[i] message:@"Enter a value from 0 to 100" preferredStyle:UIAlertControllerStyleAlert];
-                [b addTextFieldWithConfigurationHandler:^(UITextField *f){ f.keyboardType=UIKeyboardTypeNumberPad; f.text=[([d objectForKey:keys[i]] ?: defaults[i]) stringValue]; }];
-                [b addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
-                [b addAction:[UIAlertAction actionWithTitle:@"Save" style:UIAlertActionStyleDefault handler:^(UIAlertAction *save){ [d setDouble:fmax(0,fmin(100,b.textFields.firstObject.text.doubleValue)) forKey:keys[i]]; }]];
-                [self presentViewController:b animated:YES completion:nil];
-            });
-        }]];
-    }
-    [a addAction:[UIAlertAction actionWithTitle:@"Reset" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){ for (NSString *key in keys) [d removeObjectForKey:key]; [d removeObjectForKey:@"TouchAimADS"]; [d setBool:NO forKey:@"TouchAimFloating"]; }]];
-    [a addAction:[UIAlertAction actionWithTitle:@"Close" style:UIAlertActionStyleCancel handler:nil]];
-    [self presentViewController:a animated:YES completion:nil];
-}
+- (void)showMovementSettings { [self showControllerTuning:YES]; }
+- (void)showTouchAimSettings { [self showControllerTuning:NO]; }
 #endif
 
 #if !TARGET_OS_TV
 - (void)showMNKBindingsPage:(NSUInteger)page {
-    if (![_streamView isMNKMode] || !self.view.window) return;
+    if ([_streamView getCurrentOscState] != OnScreenControlsLevelFull || !self.view.window) return;
     if (self.presentedViewController) {
         if ([self.presentedViewController isKindOfClass:UIAlertController.class] && page<8) {
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(0.15*NSEC_PER_SEC)),dispatch_get_main_queue(),^{ [self showMNKBindingsPage:page+1]; });
@@ -676,6 +741,9 @@
             [NSUserDefaults.standardUserDefaults setBool:!azerty forKey:@"MoonlightMNKAzerty"];
         }]];
     } else {
+    if (full) [menu addAction:[UIAlertAction actionWithTitle:@"Controller Bindings" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(0.4*NSEC_PER_SEC)),dispatch_get_main_queue(),^{ [self showMNKBindingsPage:0]; });
+    }]];
     [menu addAction:[UIAlertAction actionWithTitle:@"Touch Aim Settings" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.4*NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ [self showTouchAimSettings]; });
     }]];
