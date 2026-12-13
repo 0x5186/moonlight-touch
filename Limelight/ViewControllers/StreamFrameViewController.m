@@ -40,7 +40,111 @@
 - (NSString *)mnkBindingNameForSlot:(NSString *)slot;
 - (BOOL)setMNKBinding:(NSString *)key forSlot:(NSString *)slot;
 - (void)resetMNKBindings;
+- (BOOL)addMNKButtonForKey:(NSString *)key;
+- (BOOL)removeMNKButton:(NSString *)slot;
 @end
+
+#if !TARGET_OS_TV
+@interface TouchMNKBindingsController : UITableViewController
+@property (nonatomic, weak) StreamView *streamView;
+@property (nonatomic, copy) NSString *slot;
+@property (nonatomic) BOOL choosingKey;
+@end
+
+@implementation TouchMNKBindingsController
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.title=self.choosingKey ? (self.slot ? [NSString stringWithFormat:@"Bind %@",self.slot] : @"Add HUD button") : @"Key Bindings";
+    if (!self.choosingKey) {
+        self.navigationItem.rightBarButtonItem=[[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemDone target:self action:@selector(closeEditor)];
+        self.navigationItem.leftBarButtonItem=[[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemAdd target:self action:@selector(addButton)];
+    }
+}
+- (void)viewWillAppear:(BOOL)animated {
+    [super viewWillAppear:animated];
+    [self.tableView reloadData];
+}
+- (void)closeEditor { [self dismissViewControllerAnimated:YES completion:nil]; }
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return self.choosingKey ? 1 : 2; }
+- (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
+    if (self.choosingKey) return [self.streamView mnkAvailableKeys].count;
+    return section==0 ? [self.streamView mnkSlots].count : 2;
+}
+- (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
+    if (self.choosingKey) return @"Choose one keyboard key, click, or wheel step.";
+    return section==1 ? @"Add up to 8 extra buttons. Swipe an extra button left to delete it. Use Edit HUD to move and resize buttons. Reset restores the default bindings and removes extras." : nil;
+}
+- (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
+    UITableViewCell *cell=[tableView dequeueReusableCellWithIdentifier:@"MNKBinding"];
+    if (!cell) cell=[[UITableViewCell alloc] initWithStyle:UITableViewCellStyleValue1 reuseIdentifier:@"MNKBinding"];
+    cell.accessoryType=UITableViewCellAccessoryNone;
+    cell.detailTextLabel.text=nil;
+    if (@available(iOS 13.0, *)) cell.textLabel.textColor=UIColor.labelColor;
+    else cell.textLabel.textColor=UIColor.blackColor;
+    if (self.choosingKey) {
+        NSString *key=[self.streamView mnkAvailableKeys][indexPath.row];
+        cell.textLabel.text=key;
+        if (self.slot && [key isEqualToString:[self.streamView mnkBindingNameForSlot:self.slot]]) cell.accessoryType=UITableViewCellAccessoryCheckmark;
+    } else if (indexPath.section==0) {
+        NSString *slot=[self.streamView mnkSlots][indexPath.row];
+        cell.textLabel.text=slot;
+        cell.detailTextLabel.text=[self.streamView mnkBindingNameForSlot:slot];
+        cell.accessoryType=UITableViewCellAccessoryDisclosureIndicator;
+    } else {
+        cell.textLabel.text=indexPath.row==0 ? @"+ Add HUD button" : @"Reset bindings";
+        cell.textLabel.textColor=indexPath.row==0 ? self.view.tintColor : UIColor.systemRedColor;
+    }
+    return cell;
+}
+- (void)showError:(NSString *)message {
+    UIAlertController *a=[UIAlertController alertControllerWithTitle:@"Key Bindings" message:message preferredStyle:UIAlertControllerStyleAlert];
+    [a addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleCancel handler:nil]];
+    [self presentViewController:a animated:YES completion:nil];
+}
+- (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
+    [tableView deselectRowAtIndexPath:indexPath animated:YES];
+    if (self.choosingKey) {
+        NSArray *keys=[self.streamView mnkAvailableKeys];
+        if (indexPath.row>=keys.count) return;
+        NSString *key=keys[indexPath.row];
+        BOOL ok=self.slot ? [self.streamView setMNKBinding:key forSlot:self.slot] : [self.streamView addMNKButtonForKey:key];
+        if (ok) [self.navigationController popViewControllerAnimated:YES];
+        else [self showError:@"Could not save this key. Check that MNK mode is active and that fewer than 8 extra buttons exist."];
+        return;
+    }
+    if (indexPath.section==1 && indexPath.row==1) {
+        UIAlertController *a=[UIAlertController alertControllerWithTitle:@"Reset bindings?" message:@"Restore the 14 default bindings and remove all extra buttons." preferredStyle:UIAlertControllerStyleAlert];
+        [a addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
+        [a addAction:[UIAlertAction actionWithTitle:@"Reset" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action){ [self.streamView resetMNKBindings]; [self.tableView reloadData]; }]];
+        [self presentViewController:a animated:YES completion:nil];
+        return;
+    }
+    if (indexPath.section==1) { [self addButton]; return; }
+    NSArray *slots=[self.streamView mnkSlots];
+    if (indexPath.row>=slots.count) return;
+    [self openKeyPickerForSlot:slots[indexPath.row]];
+}
+- (void)addButton {
+    if ([self.streamView mnkSlots].count>=22) { [self showError:@"Maximum of 8 extra buttons. Delete one to add another."]; return; }
+    [self openKeyPickerForSlot:nil];
+}
+- (void)openKeyPickerForSlot:(NSString *)slot {
+    TouchMNKBindingsController *picker=[[TouchMNKBindingsController alloc] initWithStyle:UITableViewStyleGrouped];
+    picker.streamView=self.streamView; picker.choosingKey=YES; picker.slot=slot;
+    [self.navigationController pushViewController:picker animated:YES];
+}
+- (BOOL)tableView:(UITableView *)tableView canEditRowAtIndexPath:(NSIndexPath *)indexPath {
+    if (self.choosingKey || indexPath.section!=0) return NO;
+    NSArray *slots=[self.streamView mnkSlots];
+    return indexPath.row<slots.count && [slots[indexPath.row] hasPrefix:@"Extra "];
+}
+- (void)tableView:(UITableView *)tableView commitEditingStyle:(UITableViewCellEditingStyle)style forRowAtIndexPath:(NSIndexPath *)indexPath {
+    if (style!=UITableViewCellEditingStyleDelete || ![self tableView:tableView canEditRowAtIndexPath:indexPath]) return;
+    NSString *slot=[self.streamView mnkSlots][indexPath.row];
+    if ([self.streamView removeMNKButton:slot]) [tableView reloadData];
+}
+@end
+#endif
 
 @implementation StreamFrameViewController {
     ControllerSupport *_controllerSupport;
@@ -438,46 +542,20 @@
 #endif
 
 #if !TARGET_OS_TV
-- (void)showMNKKeyForSlot:(NSString *)slot {
-    NSString *current=[_streamView mnkBindingNameForSlot:slot];
-    UIAlertController *a=[UIAlertController alertControllerWithTitle:[NSString stringWithFormat:@"Bind %@",slot]
-        message:@"Enter one key: A-Z, 0-9, F1-F12, Space, Shift, Ctrl, Alt, Tab, Esc, Enter, Backspace, Up Arrow, Down Arrow, Left Arrow, Right Arrow, Mouse Left, Mouse Right, Mouse Middle, Wheel Up or Wheel Down."
-        preferredStyle:UIAlertControllerStyleAlert];
-    [a addTextFieldWithConfigurationHandler:^(UITextField *field){ field.text=current; field.autocorrectionType=UITextAutocorrectionTypeNo; field.autocapitalizationType=UITextAutocapitalizationTypeNone; }];
-    [a addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
-    __weak typeof(self) weakSelf=self;
-    __weak UIAlertController *weakAlert=a;
-    [a addAction:[UIAlertAction actionWithTitle:@"Save" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){
-        typeof(self) strongSelf=weakSelf; if (!strongSelf) return;
-        NSString *input=[weakAlert.textFields.firstObject.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
-        NSString *matched=nil;
-        for (NSString *key in [strongSelf->_streamView mnkAvailableKeys]) if ([key caseInsensitiveCompare:input]==NSOrderedSame) { matched=key; break; }
-        if (matched && [strongSelf->_streamView setMNKBinding:matched forSlot:slot]) return;
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(0.4*NSEC_PER_SEC)),dispatch_get_main_queue(),^{
-            UIAlertController *error=[UIAlertController alertControllerWithTitle:@"Invalid key" message:@"Choose one of the listed keys. Sequences and repeated actions are not supported." preferredStyle:UIAlertControllerStyleAlert];
-            [error addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleCancel handler:nil]];
-            [strongSelf presentViewController:error animated:YES completion:nil];
-        });
-    }]];
-    [self presentViewController:a animated:YES completion:nil];
-}
 - (void)showMNKBindingsPage:(NSUInteger)page {
-    UIAlertController *a=[UIAlertController alertControllerWithTitle:@"Key Bindings" message:@"Choose a HUD button. Each button sends one key, click, or wheel step." preferredStyle:UIAlertControllerStyleAlert];
-    NSArray<NSString *> *slots=[_streamView mnkSlots];
-    NSUInteger start=page*7;
-    for (NSUInteger index=start;index<MIN(start+7,slots.count);index++) {
-        NSString *slot=slots[index];
-        NSString *title=[NSString stringWithFormat:@"%@  →  %@",slot,[_streamView mnkBindingNameForSlot:slot]];
-        [a addAction:[UIAlertAction actionWithTitle:title style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(0.4*NSEC_PER_SEC)),dispatch_get_main_queue(),^{ [self showMNKKeyForSlot:slot]; });
-        }]];
+    if (![_streamView isMNKMode] || !self.view.window) return;
+    if (self.presentedViewController) {
+        if ([self.presentedViewController isKindOfClass:UIAlertController.class] && page<8) {
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(0.15*NSEC_PER_SEC)),dispatch_get_main_queue(),^{ [self showMNKBindingsPage:page+1]; });
+        }
+        return;
     }
-    [a addAction:[UIAlertAction actionWithTitle:page==0?@"Next buttons":@"Previous buttons" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(0.4*NSEC_PER_SEC)),dispatch_get_main_queue(),^{ [self showMNKBindingsPage:page==0?1:0]; });
-    }]];
-    [a addAction:[UIAlertAction actionWithTitle:@"Reset bindings" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action){ [self->_streamView resetMNKBindings]; }]];
-    [a addAction:[UIAlertAction actionWithTitle:@"Close" style:UIAlertActionStyleCancel handler:nil]];
-    [self presentViewController:a animated:YES completion:nil];
+    [_streamView releaseTouchInputs];
+    TouchMNKBindingsController *editor=[[TouchMNKBindingsController alloc] initWithStyle:UITableViewStyleGrouped];
+    editor.streamView=_streamView;
+    UINavigationController *nav=[[UINavigationController alloc] initWithRootViewController:editor];
+    nav.modalPresentationStyle=UIModalPresentationFullScreen;
+    [self presentViewController:nav animated:YES completion:nil];
 }
 - (void)showMNKSensitivity {
     NSUserDefaults *d=NSUserDefaults.standardUserDefaults;

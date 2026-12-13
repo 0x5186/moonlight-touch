@@ -25,6 +25,8 @@
 - (NSString *)mnkBindingNameForSlot:(NSString *)slot;
 - (BOOL)setMNKBinding:(NSString *)key forSlot:(NSString *)slot;
 - (void)resetMNKBindings;
+- (BOOL)addMNKButtonForKey:(NSString *)key;
+- (BOOL)removeMNKButton:(NSString *)slot;
 @end
 
 static const double X1_MOUSE_SPEED_DIVISOR = 2.5;
@@ -62,6 +64,9 @@ static const double X1_MOUSE_SPEED_DIVISOR = 2.5;
      interactionDelegate:(id<UserInteractionDelegate>)interactionDelegate
                   config:(StreamConfiguration*)streamConfig {
     self->interactionDelegate = interactionDelegate;
+#if !TARGET_OS_TV
+    self.multipleTouchEnabled = YES;
+#endif
     self->streamAspectRatio = (float)streamConfig.width / (float)streamConfig.height;
     
     TemporarySettings* settings = [[[DataManager alloc] init] getSettings];
@@ -197,6 +202,8 @@ static const double X1_MOUSE_SPEED_DIVISOR = 2.5;
 - (NSString *)mnkBindingNameForSlot:(NSString *)slot { return [onScreenControls mnkBindingNameForSlot:slot]; }
 - (BOOL)setMNKBinding:(NSString *)key forSlot:(NSString *)slot { return [onScreenControls setMNKBinding:key forSlot:slot]; }
 - (void)resetMNKBindings { [onScreenControls resetMNKBindings]; }
+- (BOOL)addMNKButtonForKey:(NSString *)key { return [onScreenControls addMNKButtonForKey:key]; }
+- (BOOL)removeMNKButton:(NSString *)slot { return [onScreenControls removeMNKButton:slot]; }
 
 - (CGSize) getVideoAreaSize {
     if (self.bounds.size.width > self.bounds.size.height * streamAspectRatio) {
