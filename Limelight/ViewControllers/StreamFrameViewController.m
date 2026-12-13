@@ -30,6 +30,18 @@
 - (id)initWithRefreshRate:(float)arg1 videoDynamicRange:(int)arg2;
 @end
 
+@interface StreamView (TouchDualMode)
+- (BOOL)isMNKMode;
+- (void)setMNKMode:(BOOL)enabled;
+- (void)releaseTouchInputs;
+- (void)beginHUDEditing;
+- (NSArray<NSString *> *)mnkSlots;
+- (NSArray<NSString *> *)mnkAvailableKeys;
+- (NSString *)mnkBindingNameForSlot:(NSString *)slot;
+- (BOOL)setMNKBinding:(NSString *)key forSlot:(NSString *)slot;
+- (void)resetMNKBindings;
+@end
+
 @implementation StreamFrameViewController {
     ControllerSupport *_controllerSupport;
     StreamManager *_streamMan;
@@ -218,6 +230,7 @@
 - (void)willMoveToParentViewController:(UIViewController *)parent {
     // Only cleanup when we're being destroyed
     if (parent == nil) {
+        [_streamView releaseTouchInputs];
         [_controllerSupport cleanup];
         [UIApplication sharedApplication].idleTimerDisabled = NO;
         [_streamMan stopStream];
@@ -306,6 +319,7 @@
 }
 
 - (void) returnToMainFrame {
+    [_streamView releaseTouchInputs];
     // Reset display mode back to default
     [self updatePreferredDisplayMode:NO];
     
@@ -317,6 +331,7 @@
 
 // This will fire if the user opens control center or gets a low battery message
 - (void)applicationWillResignActive:(NSNotification *)notification {
+    [_streamView releaseTouchInputs];
     if (_inactivityTimer != nil) {
         [_inactivityTimer invalidate];
     }
@@ -422,26 +437,108 @@
 }
 #endif
 
+#if !TARGET_OS_TV
+- (void)showMNKKeyForSlot:(NSString *)slot {
+    NSString *current=[_streamView mnkBindingNameForSlot:slot];
+    UIAlertController *a=[UIAlertController alertControllerWithTitle:[NSString stringWithFormat:@"Bind %@",slot]
+        message:@"Enter one key: A-Z, 0-9, F1-F12, Space, Shift, Ctrl, Alt, Tab, Esc, Enter, Backspace, Up Arrow, Down Arrow, Left Arrow, Right Arrow, Mouse Left, Mouse Right, Mouse Middle, Wheel Up or Wheel Down."
+        preferredStyle:UIAlertControllerStyleAlert];
+    [a addTextFieldWithConfigurationHandler:^(UITextField *field){ field.text=current; field.autocorrectionType=UITextAutocorrectionTypeNo; field.autocapitalizationType=UITextAutocapitalizationTypeNone; }];
+    [a addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
+    __weak typeof(self) weakSelf=self;
+    __weak UIAlertController *weakAlert=a;
+    [a addAction:[UIAlertAction actionWithTitle:@"Save" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){
+        typeof(self) strongSelf=weakSelf; if (!strongSelf) return;
+        NSString *input=[weakAlert.textFields.firstObject.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+        NSString *matched=nil;
+        for (NSString *key in [strongSelf->_streamView mnkAvailableKeys]) if ([key caseInsensitiveCompare:input]==NSOrderedSame) { matched=key; break; }
+        if (matched && [strongSelf->_streamView setMNKBinding:matched forSlot:slot]) return;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(0.4*NSEC_PER_SEC)),dispatch_get_main_queue(),^{
+            UIAlertController *error=[UIAlertController alertControllerWithTitle:@"Invalid key" message:@"Choose one of the listed keys. Sequences and repeated actions are not supported." preferredStyle:UIAlertControllerStyleAlert];
+            [error addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleCancel handler:nil]];
+            [strongSelf presentViewController:error animated:YES completion:nil];
+        });
+    }]];
+    [self presentViewController:a animated:YES completion:nil];
+}
+- (void)showMNKBindingsPage:(NSUInteger)page {
+    UIAlertController *a=[UIAlertController alertControllerWithTitle:@"Key Bindings" message:@"Choose a HUD button. Each button sends one key, click, or wheel step." preferredStyle:UIAlertControllerStyleAlert];
+    NSArray<NSString *> *slots=[_streamView mnkSlots];
+    NSUInteger start=page*7;
+    for (NSUInteger index=start;index<MIN(start+7,slots.count);index++) {
+        NSString *slot=slots[index];
+        NSString *title=[NSString stringWithFormat:@"%@  →  %@",slot,[_streamView mnkBindingNameForSlot:slot]];
+        [a addAction:[UIAlertAction actionWithTitle:title style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(0.4*NSEC_PER_SEC)),dispatch_get_main_queue(),^{ [self showMNKKeyForSlot:slot]; });
+        }]];
+    }
+    [a addAction:[UIAlertAction actionWithTitle:page==0?@"Next buttons":@"Previous buttons" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(0.4*NSEC_PER_SEC)),dispatch_get_main_queue(),^{ [self showMNKBindingsPage:page==0?1:0]; });
+    }]];
+    [a addAction:[UIAlertAction actionWithTitle:@"Reset bindings" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action){ [self->_streamView resetMNKBindings]; }]];
+    [a addAction:[UIAlertAction actionWithTitle:@"Close" style:UIAlertActionStyleCancel handler:nil]];
+    [self presentViewController:a animated:YES completion:nil];
+}
+- (void)showMNKSensitivity {
+    NSUserDefaults *d=NSUserDefaults.standardUserDefaults;
+    UIAlertController *a=[UIAlertController alertControllerWithTitle:@"Mouse Sensitivity" message:@"Relative mouse movement multiplier (0.1–10). Default: 2.0 per axis." preferredStyle:UIAlertControllerStyleAlert];
+    for (NSString *key in @[@"MoonlightMNKH",@"MoonlightMNKV"]) {
+        [a addTextFieldWithConfigurationHandler:^(UITextField *field){ field.keyboardType=UIKeyboardTypeDecimalPad; field.placeholder=[key hasSuffix:@"H"]?@"Horizontal":@"Vertical"; field.text=[NSString stringWithFormat:@"%.2f",[d objectForKey:key]?[d doubleForKey:key]:2.0]; }];
+    }
+    [a addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
+    [a addAction:[UIAlertAction actionWithTitle:@"Reset" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){ [d removeObjectForKey:@"MoonlightMNKH"]; [d removeObjectForKey:@"MoonlightMNKV"]; }]];
+    __weak UIAlertController *weakAlert=a;
+    [a addAction:[UIAlertAction actionWithTitle:@"Save" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){
+        NSArray *keys=@[@"MoonlightMNKH",@"MoonlightMNKV"];
+        for (NSUInteger i=0;i<keys.count;i++) {
+            NSString *text=[weakAlert.textFields[i].text stringByReplacingOccurrencesOfString:@"," withString:@"."];
+            NSScanner *scanner=[NSScanner scannerWithString:text]; double value=0;
+            if ([scanner scanDouble:&value] && scanner.isAtEnd && value>=0.1 && value<=10) [d setDouble:value forKey:keys[i]];
+        }
+    }]];
+    [self presentViewController:a animated:YES completion:nil];
+}
+#endif
+
 - (void)edgeSwiped {
 #if !TARGET_OS_TV
     if (_exitSwipeRecognizer.state != UIGestureRecognizerStateEnded || self.presentedViewController != nil) {
         return;
     }
+    [_streamView releaseTouchInputs];
+    BOOL mnk=[_streamView isMNKMode];
+    BOOL full=[_streamView getCurrentOscState] == OnScreenControlsLevelFull;
     UIAlertController *menu = [UIAlertController alertControllerWithTitle:@"Moonlight Touch"
-        message:@"Streaming continues while this menu is open."
+        message:[NSString stringWithFormat:@"Input: %@. Streaming continues while this menu is open.%@",mnk?@"Mouse & Keyboard":@"Controller",full?@"":@" Select Full on-screen controls in Moonlight settings to enable MNK."]
         preferredStyle:UIAlertControllerStyleAlert];
     [menu addAction:[UIAlertAction actionWithTitle:@"Resume Game" style:UIAlertActionStyleCancel handler:nil]];
-    if ([_streamView getCurrentOscState] == OnScreenControlsLevelFull) {
+    if (full) {
+        [menu addAction:[UIAlertAction actionWithTitle:(mnk?@"Switch to Controller":@"Switch to Mouse & Keyboard") style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){
+            [self->_streamView setMNKMode:!mnk];
+        }]];
         [menu addAction:[UIAlertAction actionWithTitle:@"Edit HUD" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
             [self->_streamView beginHUDEditing];
         }]];
     }
+    if (mnk) {
+        [menu addAction:[UIAlertAction actionWithTitle:@"Key Bindings" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(0.4*NSEC_PER_SEC)),dispatch_get_main_queue(),^{ [self showMNKBindingsPage:0]; });
+        }]];
+        [menu addAction:[UIAlertAction actionWithTitle:@"Mouse Sensitivity" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(0.4*NSEC_PER_SEC)),dispatch_get_main_queue(),^{ [self showMNKSensitivity]; });
+        }]];
+        BOOL azerty=[NSUserDefaults.standardUserDefaults boolForKey:@"MoonlightMNKAzerty"];
+        [menu addAction:[UIAlertAction actionWithTitle:(azerty?@"Movement: ZQSD (switch to WASD)":@"Movement: WASD (switch to ZQSD)") style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){
+            [NSUserDefaults.standardUserDefaults setBool:!azerty forKey:@"MoonlightMNKAzerty"];
+        }]];
+    } else {
     [menu addAction:[UIAlertAction actionWithTitle:@"Touch Aim Settings" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.4*NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ [self showTouchAimSettings]; });
     }]];
     [menu addAction:[UIAlertAction actionWithTitle:@"Movement Settings" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.4*NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ [self showMovementSettings]; });
     }]];
+    }
     [menu addAction:[UIAlertAction actionWithTitle:@"Disconnect" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action) {
         [self returnToMainFrame];
     }]];

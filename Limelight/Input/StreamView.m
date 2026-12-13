@@ -15,6 +15,18 @@
 #import "AbsoluteTouchHandler.h"
 #import "KeyboardInputField.h"
 
+@interface OnScreenControls (TouchDualMode)
+- (BOOL)isMNKMode;
+- (void)setMNKMode:(BOOL)enabled;
+- (void)releaseTouchInputs;
+- (void)beginHUDEditing;
+- (NSArray<NSString *> *)mnkSlots;
+- (NSArray<NSString *> *)mnkAvailableKeys;
+- (NSString *)mnkBindingNameForSlot:(NSString *)slot;
+- (BOOL)setMNKBinding:(NSString *)key forSlot:(NSString *)slot;
+- (void)resetMNKBindings;
+@end
+
 static const double X1_MOUSE_SPEED_DIVISOR = 2.5;
 
 @implementation StreamView {
@@ -161,12 +173,6 @@ static const double X1_MOUSE_SPEED_DIVISOR = 2.5;
     }
 }
 
-- (void) beginHUDEditing {
-#if !TARGET_OS_TV
-    [onScreenControls beginHUDEditing];
-#endif
-}
-
 - (void) showOnScreenControls {
 #if !TARGET_OS_TV
     [onScreenControls show];
@@ -181,6 +187,16 @@ static const double X1_MOUSE_SPEED_DIVISOR = 2.5;
         return [onScreenControls getLevel];
     }
 }
+
+- (BOOL)isMNKMode { return [onScreenControls isMNKMode]; }
+- (void)setMNKMode:(BOOL)enabled { [onScreenControls setMNKMode:enabled]; }
+- (void)releaseTouchInputs { [onScreenControls releaseTouchInputs]; }
+- (void)beginHUDEditing { [onScreenControls beginHUDEditing]; }
+- (NSArray<NSString *> *)mnkSlots { return [onScreenControls mnkSlots]; }
+- (NSArray<NSString *> *)mnkAvailableKeys { return [onScreenControls mnkAvailableKeys]; }
+- (NSString *)mnkBindingNameForSlot:(NSString *)slot { return [onScreenControls mnkBindingNameForSlot:slot]; }
+- (BOOL)setMNKBinding:(NSString *)key forSlot:(NSString *)slot { return [onScreenControls setMNKBinding:key forSlot:slot]; }
+- (void)resetMNKBindings { [onScreenControls resetMNKBindings]; }
 
 - (CGSize) getVideoAreaSize {
     if (self.bounds.size.width > self.bounds.size.height * streamAspectRatio) {
@@ -349,7 +365,7 @@ static const double X1_MOUSE_SPEED_DIVISOR = 2.5;
     }
 #endif
     
-    if (![onScreenControls handleTouchDownEvent:touches] && [onScreenControls getLevel] != OnScreenControlsLevelFull) {
+    if (![onScreenControls handleTouchDownEvent:touches]) {
         // We still inform the touch handler even if we're going trigger the
         // keyboard activation gesture. This is important to ensure the touch
         // handler has a consistent view of touch events to correctly suppress
@@ -548,7 +564,7 @@ static const double X1_MOUSE_SPEED_DIVISOR = 2.5;
     
     hasUserInteracted = YES;
     
-    if (![onScreenControls handleTouchMovedEvent:touches] && [onScreenControls getLevel] != OnScreenControlsLevelFull) {
+    if (![onScreenControls handleTouchMovedEvent:touches]) {
         [touchHandler touchesMoved:touches withEvent:event];
     }
 }
@@ -615,16 +631,14 @@ static const double X1_MOUSE_SPEED_DIVISOR = 2.5;
     }
 #endif
     
-    if (![onScreenControls handleTouchUpEvent:touches] && [onScreenControls getLevel] != OnScreenControlsLevelFull) {
+    if (![onScreenControls handleTouchUpEvent:touches]) {
         [touchHandler touchesEnded:touches withEvent:event];
     }
 }
 
 - (void)touchesCancelled:(NSSet *)touches withEvent:(UIEvent *)event {
     [onScreenControls handleTouchUpEvent:touches];
-    if ([onScreenControls getLevel] != OnScreenControlsLevelFull) {
-        [touchHandler touchesCancelled:touches withEvent:event];
-    }
+    if (![onScreenControls isMNKMode]) [touchHandler touchesCancelled:touches withEvent:event];
     [self handleMouseButtonEvent:BUTTON_ACTION_RELEASE
                       forTouches:touches
                        withEvent:event];
