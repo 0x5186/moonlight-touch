@@ -25,9 +25,11 @@ jobs:
           - scheme: Moonlight
             sdk: iphonesimulator
             platform: iOS
+            destination: generic/platform=iOS Simulator
           - scheme: Moonlight TV
             sdk: appletvsimulator
             platform: tvOS
+            destination: generic/platform=tvOS Simulator
 
     steps:
       - name: Checkout
@@ -38,11 +40,18 @@ jobs:
       - name: Download dependencies
         run: python3 setup-deps.py
 
-      - name: Download ${{ matrix.platform }} platform
-        run: xcodebuild -downloadPlatform ${{ matrix.platform }}
+      - name: Check ${{ matrix.platform }} SDK
+        run: |
+          xcodebuild -version
+          if ! xcrun --sdk "${{ matrix.sdk }}" --show-sdk-path; then
+            # Only install a platform if the SDK is missing. A simulator
+            # runtime is not needed for a generic simulator build.
+            xcodebuild -downloadPlatform "${{ matrix.platform }}" || xcodebuild -downloadPlatform "${{ matrix.platform }}"
+            xcrun --sdk "${{ matrix.sdk }}" --show-sdk-path
+          fi
 
       - name: Build Debug
-        run: xcodebuild -project Moonlight.xcodeproj -scheme "${{ matrix.scheme }}" -configuration Debug -sdk ${{ matrix.sdk }} clean build
+        run: xcodebuild -project Moonlight.xcodeproj -scheme "${{ matrix.scheme }}" -configuration Debug -sdk "${{ matrix.sdk }}" -destination "${{ matrix.destination }}" clean build CODE_SIGNING_ALLOWED=NO
 
       - name: Build Release
-        run: xcodebuild -project Moonlight.xcodeproj -scheme "${{ matrix.scheme }}" -configuration Release -sdk ${{ matrix.sdk }} clean build
+        run: xcodebuild -project Moonlight.xcodeproj -scheme "${{ matrix.scheme }}" -configuration Release -sdk "${{ matrix.sdk }}" -destination "${{ matrix.destination }}" clean build CODE_SIGNING_ALLOWED=NO

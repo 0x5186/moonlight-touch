@@ -12,6 +12,7 @@
 #import "Controller.h"
 #include "Limelight.h"
 #include <math.h>
+#include <TargetConditionals.h>
 
 #define UPDATE_BUTTON(x, y) (buttonFlags = \
 (y) ? (buttonFlags | (x)) : (buttonFlags & ~(x)))
@@ -117,8 +118,10 @@
     UIView *_hudEditor;
     NSMutableDictionary *_hudDraft;
     NSString *_hudSelected;
+#if !TARGET_OS_TV
     UISlider *_hudSize;
     UISlider *_hudOpacity;
+#endif
     NSMutableDictionary *_hudPreviews;
     BOOL _mnkMode;
     NSMapTable<UITouch *, NSArray<NSNumber *> *> *_mnkButtons;
@@ -291,6 +294,7 @@ static float L3_Y;
     }
     [CATransaction commit];
 }
+#if !TARGET_OS_TV
 - (void)beginHUDEditing {
     if (_hudEditor || _level != OnScreenControlsLevelFull) return;
     [self releaseTouchInputs];
@@ -342,6 +346,11 @@ static float L3_Y;
 - (void)hudCancel { [_hudEditor removeFromSuperview]; _hudEditor=nil; _hudDraft=nil; _hudPreviews=nil; _hudSelected=nil; }
 - (void)hudSave { [[NSUserDefaults standardUserDefaults] setObject:_hudDraft forKey:[self hudLayoutKey]]; [self hudCancel]; [self updateControls]; }
 - (void)hudReset { [[NSUserDefaults standardUserDefaults] removeObjectForKey:[self hudLayoutKey]]; [self hudCancel]; [self updateControls]; [self beginHUDEditing]; }
+#else
+// Touch-only HUD editing is not exposed on Apple TV; keep shared callers valid.
+- (void)beginHUDEditing {}
+- (void)hudCancel {}
+#endif
 
 - (void) updateControls {
     [self clearMNKLabels];
