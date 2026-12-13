@@ -26,6 +26,10 @@
 - (void)beginHUDEditing;
 - (NSString *)hudLayoutKey;
 - (NSString *)mnkBindingNameForSlot:(NSString *)slot;
+- (NSArray<NSString *> *)mnkBindingKeysForSlot:(NSString *)slot;
+- (NSArray<NSString *> *)mnkValidatedKeys:(id)value;
+- (BOOL)setMNKBindings:(NSArray<NSString *> *)keys forSlot:(NSString *)slot;
+- (BOOL)addMNKButtonForKeys:(NSArray<NSString *> *)keys;
 - (void)clearMNKLabels;
 - (void)drawMNKLabels;
 - (NSArray<NSString *> *)mnkSlots;
@@ -98,7 +102,7 @@
     UISlider *_hudOpacity;
     NSMutableDictionary *_hudPreviews;
     BOOL _mnkMode;
-    NSMapTable<UITouch *, NSNumber *> *_mnkButtons;
+    NSMapTable<UITouch *, NSArray<NSNumber *> *> *_mnkButtons;
     NSMutableDictionary<NSNumber *, NSNumber *> *_mnkHeld;
     NSSet<NSNumber *> *_mnkDirections;
     UITouch *_mnkMoveTouch;
@@ -278,6 +282,7 @@ static float L3_Y;
         UIButton *b = [UIButton buttonWithType:UIButtonTypeSystem];
         b.frame = layer.frame; b.accessibilityIdentifier = key;
         [b setTitle:(_mnkMode && ![key isEqualToString:@"LS"] ? [self mnkBindingNameForSlot:key] : key) forState:UIControlStateNormal]; [b setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
+        if (_mnkMode) { b.titleLabel.adjustsFontSizeToFitWidth=YES; b.titleLabel.minimumScaleFactor=0.4; }
         b.backgroundColor = [UIColor colorWithWhite:0.3 alpha:0.8]; b.layer.borderWidth = 1; b.layer.borderColor = UIColor.whiteColor.CGColor;
         [b addTarget:self action:@selector(hudSelect:) forControlEvents:UIControlEventTouchUpInside];
         [b addGestureRecognizer:[[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(hudDrag:)]];
@@ -696,14 +701,13 @@ static float L3_Y;
 }
 
 
-// MNK uses only Moonlight's standard remote input APIs. One binding per button.
+// MNK uses standard Moonlight remote input APIs, with simultaneous bindings per button.
 - (NSArray<NSString *> *)mnkSlots {
     NSMutableArray *slots = [@[@"A",@"B",@"X",@"Y",@"LT",@"RT",@"LB",@"RB",@"Up",@"Down",@"Left",@"Right",@"Start",@"Select"] mutableCopy];
     NSDictionary *saved = [NSUserDefaults.standardUserDefaults dictionaryForKey:@"MoonlightTouchMNKBindings1"];
     for (NSUInteger i=1; i<=8; i++) {
         NSString *slot=[NSString stringWithFormat:@"Extra %lu",(unsigned long)i];
-        id key=saved[slot];
-        if ([key isKindOfClass:NSString.class] && [self mnkKeyCodes][key]) [slots addObject:slot];
+        if ([self mnkValidatedKeys:saved[slot]].count) [slots addObject:slot];
     }
     return slots;
 }
@@ -744,35 +748,58 @@ static float L3_Y;
 - (NSArray<NSString *> *)mnkAvailableKeys {
     return [[[self mnkKeyCodes] allKeys] sortedArrayUsingSelector:@selector(localizedStandardCompare:)];
 }
-- (NSString *)mnkBindingNameForSlot:(NSString *)slot {
-    NSDictionary *defaults = @{@"A":@"Space",@"B":@"Ctrl",@"X":@"R",@"Y":@"E",@"LT":@"Mouse Right",@"RT":@"Mouse Left",@"LB":@"Q",@"RB":@"F",@"Up":@"1",@"Down":@"2",@"Left":@"3",@"Right":@"4",@"Start":@"Esc",@"Select":@"Tab"};
-    NSString *saved = [[NSUserDefaults.standardUserDefaults dictionaryForKey:@"MoonlightTouchMNKBindings1"] objectForKey:slot];
-    return [saved isKindOfClass:NSString.class] && [self mnkKeyCodes][saved] ? saved : (defaults[slot] ?: @"");
+// Legacy saves use a single string; new saves use an ordered array of unique keys.
+- (NSArray<NSString *> *)mnkValidatedKeys:(id)value {
+    NSArray *raw = [value isKindOfClass:NSString.class] ? @[value] :
+                   ([value isKindOfClass:NSArray.class] ? value : @[]);
+    NSMutableOrderedSet<NSString *> *keys=[NSMutableOrderedSet orderedSet];
+    NSDictionary *codes=[self mnkKeyCodes];
+    for (id key in raw) {
+        if ([key isKindOfClass:NSString.class] && codes[key]) [keys addObject:key];
+    }
+    return [keys.array copy];
 }
-- (BOOL)setMNKBinding:(NSString *)key forSlot:(NSString *)slot {
-    if (![[self mnkSlots] containsObject:slot] || ![self mnkKeyCodes][key]) return NO;
+- (NSArray<NSString *> *)mnkBindingKeysForSlot:(NSString *)slot {
+    NSDictionary *defaults = @{@"A":@"Space",@"B":@"Ctrl",@"X":@"R",@"Y":@"E",@"LT":@"Mouse Right",@"RT":@"Mouse Left",@"LB":@"Q",@"RB":@"F",@"Up":@"1",@"Down":@"2",@"Left":@"3",@"Right":@"4",@"Start":@"Esc",@"Select":@"Tab"};
+    id saved = [[NSUserDefaults.standardUserDefaults dictionaryForKey:@"MoonlightTouchMNKBindings1"] objectForKey:slot];
+    NSArray *keys=[self mnkValidatedKeys:saved];
+    return keys.count ? keys : [self mnkValidatedKeys:defaults[slot]];
+}
+- (NSString *)mnkBindingNameForSlot:(NSString *)slot {
+    return [[self mnkBindingKeysForSlot:slot] componentsJoinedByString:@" + "];
+}
+- (BOOL)setMNKBindings:(NSArray<NSString *> *)keys forSlot:(NSString *)slot {
+    NSArray *valid=[self mnkValidatedKeys:keys];
+    if (!_mnkMode || ![[self mnkSlots] containsObject:slot] || !valid.count) return NO;
     [self releaseTouchInputs];
-    NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
-    NSMutableDictionary *map = [[d dictionaryForKey:@"MoonlightTouchMNKBindings1"] mutableCopy] ?: [NSMutableDictionary dictionary];
-    map[slot] = key;
+    NSUserDefaults *d=NSUserDefaults.standardUserDefaults;
+    NSMutableDictionary *map=[[d dictionaryForKey:@"MoonlightTouchMNKBindings1"] mutableCopy] ?: [NSMutableDictionary dictionary];
+    map[slot]=valid;
     [d setObject:map forKey:@"MoonlightTouchMNKBindings1"];
     if (_visible) [self updateControls];
     return YES;
 }
-- (BOOL)addMNKButtonForKey:(NSString *)key {
-    if (!_mnkMode || ![self mnkKeyCodes][key]) return NO;
+- (BOOL)setMNKBinding:(NSString *)key forSlot:(NSString *)slot {
+    return key ? [self setMNKBindings:@[key] forSlot:slot] : NO;
+}
+- (BOOL)addMNKButtonForKeys:(NSArray<NSString *> *)keys {
+    NSArray *valid=[self mnkValidatedKeys:keys];
+    if (!_mnkMode || !valid.count) return NO;
     NSUserDefaults *d=NSUserDefaults.standardUserDefaults;
     NSMutableDictionary *map=[[d dictionaryForKey:@"MoonlightTouchMNKBindings1"] mutableCopy] ?: [NSMutableDictionary dictionary];
     for (NSUInteger i=1; i<=8; i++) {
         NSString *slot=[NSString stringWithFormat:@"Extra %lu",(unsigned long)i];
-        if (map[slot]) continue;
+        if ([self mnkValidatedKeys:map[slot]].count) continue;
         [self releaseTouchInputs];
-        map[slot]=key;
+        map[slot]=valid;
         [d setObject:map forKey:@"MoonlightTouchMNKBindings1"];
         if (_visible) [self updateControls];
         return YES;
     }
     return NO;
+}
+- (BOOL)addMNKButtonForKey:(NSString *)key {
+    return key ? [self addMNKButtonForKeys:@[key]] : NO;
 }
 - (BOOL)removeMNKButton:(NSString *)slot {
     if (!_mnkMode || ![slot hasPrefix:@"Extra "] || ![[self mnkSlots] containsObject:slot]) return NO;
@@ -816,13 +843,19 @@ static float L3_Y;
         layer.borderColor=[UIColor colorWithWhite:1 alpha:0.8].CGColor; layer.borderWidth=1;
         layer.cornerRadius=MIN(layer.bounds.size.width,layer.bounds.size.height)/3;
         CATextLayer *label=[CATextLayer layer]; label.name=@"MoonlightMNKLabel";
-        NSString *key=[self mnkBindingNameForSlot:slot];
-        if ([key isEqualToString:@"Mouse Left"]) key=@"M1";
-        else if ([key isEqualToString:@"Mouse Right"]) key=@"M2";
-        else if ([key isEqualToString:@"Mouse Middle"]) key=@"M3";
-        else if ([key isEqualToString:@"Wheel Up"]) key=@"Wh+";
-        else if ([key isEqualToString:@"Wheel Down"]) key=@"Wh-";
-        CGFloat font=MAX(8,MIN(15,layer.bounds.size.width/MAX(2.0,key.length*0.65)));
+        NSDictionary *shortNames=@{@"Mouse Left":@"M1",@"Mouse Right":@"M2",@"Mouse Middle":@"M3",
+                                   @"Wheel Up":@"Wh↑",@"Wheel Down":@"Wh↓",@"Space":@"Spc",@"Backspace":@"Bksp",
+                                   @"Up Arrow":@"↑",@"Down Arrow":@"↓",@"Left Arrow":@"←",@"Right Arrow":@"→"};
+        NSArray<NSString *> *bindings=[self mnkBindingKeysForSlot:slot];
+        NSMutableArray<NSString *> *parts=[NSMutableArray array];
+        NSUInteger shown=bindings.count>3 ? 2 : bindings.count;
+        for (NSUInteger i=0;i<shown;i++) {
+            NSString *name=bindings[i];
+            [parts addObject:shortNames[name] ?: name];
+        }
+        NSString *key=[parts componentsJoinedByString:@"+"];
+        if (shown<bindings.count) key=[key stringByAppendingFormat:@" +%lu",(unsigned long)(bindings.count-shown)];
+        CGFloat font=MAX(5,MIN(15,layer.bounds.size.width/MAX(2.0,key.length*0.65)));
         label.string=key; label.fontSize=font; label.alignmentMode=kCAAlignmentCenter;
         label.foregroundColor=UIColor.whiteColor.CGColor; label.contentsScale=UIScreen.mainScreen.scale;
         label.frame=CGRectMake(0,(layer.bounds.size.height-font*1.35)/2,layer.bounds.size.width,font*1.35);
@@ -869,6 +902,22 @@ static float L3_Y;
     if (n == 1) { [_mnkHeld removeObjectForKey:code]; [self mnkSend:code down:NO]; }
     else _mnkHeld[code]=@(n-1);
 }
+- (NSArray<NSNumber *> *)mnkCodesForSlot:(NSString *)slot {
+    NSMutableArray<NSNumber *> *modifiers=[NSMutableArray array];
+    NSMutableArray<NSNumber *> *normal=[NSMutableArray array];
+    NSMutableArray<NSNumber *> *wheel=[NSMutableArray array];
+    for (NSString *key in [self mnkBindingKeysForSlot:slot]) {
+        NSNumber *code=[self mnkKeyCodes][key];
+        if (!code) continue;
+        NSInteger k=code.integerValue;
+        if (k>=16 && k<=18) [modifiers addObject:code];
+        else if (k<=-4) [wheel addObject:code];
+        else [normal addObject:code];
+    }
+    [modifiers addObjectsFromArray:normal];
+    [modifiers addObjectsFromArray:wheel];
+    return [modifiers copy];
+}
 - (void)mnkSetDirections:(NSSet<NSNumber *> *)next {
     for (NSNumber *code in _mnkDirections) if (![next containsObject:code]) [self mnkRelease:code];
     for (NSNumber *code in next) if (![_mnkDirections containsObject:code]) [self mnkHold:code];
@@ -877,16 +926,37 @@ static float L3_Y;
 - (void)mnkMove:(CGPoint)p {
     CGPoint center=_leftStickBackground.position;
     CGFloat rx=MAX(1,_leftStickBackground.bounds.size.width/2),ry=MAX(1,_leftStickBackground.bounds.size.height/2);
-    CGFloat x=MAX(-1,MIN(1,(p.x-center.x)/rx)),y=MAX(-1,MIN(1,(p.y-center.y)/ry));
+    CGFloat x=(p.x-center.x)/rx, y=(p.y-center.y)/ry;
+    CGFloat magnitude=hypot(x,y);
+    CGFloat scale=MAX(1.0,magnitude);
     [CATransaction begin]; [CATransaction setDisableActions:YES];
-    _leftStick.position=CGPointMake(center.x+x*rx,center.y+y*ry);
+    _leftStick.position=CGPointMake(center.x+x/scale*rx,center.y+y/scale*ry);
     [CATransaction commit];
-    BOOL azerty=[NSUserDefaults.standardUserDefaults boolForKey:@"MoonlightMNKAzerty"];
-    NSMutableSet *keys=[NSMutableSet set];
-    if (y < -0.22) [keys addObject:azerty ? @90 : @87];
-    if (y > 0.22) [keys addObject:@83];
-    if (x < -0.22) [keys addObject:azerty ? @81 : @65];
-    if (x > 0.22) [keys addObject:@68];
+
+    NSUserDefaults *d=NSUserDefaults.standardUserDefaults;
+    CGFloat deadZone=[d objectForKey:@"MoonlightMNKMoveDeadZone"] ? [d doubleForKey:@"MoonlightMNKMoveDeadZone"]/100.0 : 0.30;
+    deadZone=MAX(0.0,MIN(0.80,deadZone));
+    // Neutral circle: release movement keys without affecting other fingers.
+    if (magnitude<=deadZone) {
+        [self mnkSetDirections:[NSSet set]];
+        return;
+    }
+    BOOL azerty=[d boolForKey:@"MoonlightMNKAzerty"];
+    NSNumber *horizontal=x<0 ? (azerty ? @81 : @65) : @68;
+    NSNumber *vertical=y<0 ? (azerty ? @90 : @87) : @83;
+    CGFloat ax=fabs(x), ay=fabs(y);
+    NSMutableSet<NSNumber *> *keys=[NSMutableSet set];
+    // Favor the dominant direction. Enter a diagonal only with a deliberate
+    // tilt (~33 degrees); keep its second axis until ~27 degrees to avoid chatter.
+    if (ax>=ay) {
+        [keys addObject:horizontal];
+        CGFloat ratio=[_mnkDirections containsObject:vertical] ? 0.50 : 0.65;
+        if (ay>=ax*ratio) [keys addObject:vertical];
+    } else {
+        [keys addObject:vertical];
+        CGFloat ratio=[_mnkDirections containsObject:horizontal] ? 0.50 : 0.65;
+        if (ax>=ay*ratio) [keys addObject:horizontal];
+    }
     [self mnkSetDirections:keys];
 }
 - (void)mnkAim:(CGPoint)p {
@@ -919,8 +989,11 @@ static float L3_Y;
         for (NSString *slot in hitOrder) {
             CALayer *layer=buttons[slot];
             if (!layer.superlayer || !CGRectContainsPoint(layer.frame,p)) continue;
-            NSNumber *code=[self mnkKeyCodes][[self mnkBindingNameForSlot:slot]];
-            if (code) { [_mnkButtons setObject:code forKey:touch]; [self mnkHold:code]; }
+            NSArray<NSNumber *> *codes=[self mnkCodesForSlot:slot];
+            if (codes.count && ![_mnkButtons objectForKey:touch]) {
+                [_mnkButtons setObject:codes forKey:touch];
+                for (NSNumber *code in codes) [self mnkHold:code];
+            }
             matched=YES; break;
         }
         if (matched) continue;
@@ -967,8 +1040,12 @@ static float L3_Y;
 }
 - (BOOL)mnkTouchUp:(NSSet *)touches {
     for (UITouch *touch in touches) {
-        NSNumber *code=[_mnkButtons objectForKey:touch];
-        if (code) { [self mnkRelease:code]; [_mnkButtons removeObjectForKey:touch]; }
+        NSArray<NSNumber *> *codes=[_mnkButtons objectForKey:touch];
+        if (codes.count) {
+            // Release in reverse order so modifiers stay down until the other keys are up.
+            for (NSNumber *code in [codes reverseObjectEnumerator]) [self mnkRelease:code];
+            [_mnkButtons removeObjectForKey:touch];
+        }
         [_mnkFreeAimTouches removeObject:touch];
         if (touch == _mnkMoveTouch) { _mnkMoveTouch=nil; [self mnkSetDirections:[NSSet set]]; _leftStick.position=_leftStickBackground.position; }
         if (touch == _mnkAimTouch) { _mnkAimTouch=nil; _mnkRemainder=CGPointZero; }
@@ -990,6 +1067,7 @@ static float L3_Y;
         for (NSNumber *code in [_mnkHeld.allKeys copy]) { [_mnkHeld removeObjectForKey:code]; [self mnkSend:code down:NO]; }
         [_mnkButtons removeAllObjects]; [_mnkFreeAimTouches removeAllObjects]; _mnkDirections=[NSSet set];
         _mnkMoveTouch=nil; _mnkAimTouch=nil; _mnkRemainder=CGPointZero;
+        _leftStick.position=_leftStickBackground.position;
     } else {
         NSMutableSet *active=[NSMutableSet setWithArray:_deadTouches];
         for (id touch in @[_aTouch ?: NSNull.null,_bTouch ?: NSNull.null,_xTouch ?: NSNull.null,_yTouch ?: NSNull.null,_dpadTouch ?: NSNull.null,_lsTouch ?: NSNull.null,_rsTouch ?: NSNull.null,_startTouch ?: NSNull.null,_selectTouch ?: NSNull.null,_l1Touch ?: NSNull.null,_r1Touch ?: NSNull.null,_l2Touch ?: NSNull.null,_r2Touch ?: NSNull.null,_l3Touch ?: NSNull.null,_r3Touch ?: NSNull.null]) if (touch != NSNull.null) [active addObject:touch];

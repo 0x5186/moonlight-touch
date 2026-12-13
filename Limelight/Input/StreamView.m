@@ -23,6 +23,9 @@
 - (NSArray<NSString *> *)mnkSlots;
 - (NSArray<NSString *> *)mnkAvailableKeys;
 - (NSString *)mnkBindingNameForSlot:(NSString *)slot;
+- (NSArray<NSString *> *)mnkBindingKeysForSlot:(NSString *)slot;
+- (BOOL)setMNKBindings:(NSArray<NSString *> *)keys forSlot:(NSString *)slot;
+- (BOOL)addMNKButtonForKeys:(NSArray<NSString *> *)keys;
 - (BOOL)setMNKBinding:(NSString *)key forSlot:(NSString *)slot;
 - (void)resetMNKBindings;
 - (BOOL)addMNKButtonForKey:(NSString *)key;
@@ -200,6 +203,9 @@ static const double X1_MOUSE_SPEED_DIVISOR = 2.5;
 - (NSArray<NSString *> *)mnkSlots { return [onScreenControls mnkSlots]; }
 - (NSArray<NSString *> *)mnkAvailableKeys { return [onScreenControls mnkAvailableKeys]; }
 - (NSString *)mnkBindingNameForSlot:(NSString *)slot { return [onScreenControls mnkBindingNameForSlot:slot]; }
+- (NSArray<NSString *> *)mnkBindingKeysForSlot:(NSString *)slot { return [onScreenControls mnkBindingKeysForSlot:slot]; }
+- (BOOL)setMNKBindings:(NSArray<NSString *> *)keys forSlot:(NSString *)slot { return [onScreenControls setMNKBindings:keys forSlot:slot]; }
+- (BOOL)addMNKButtonForKeys:(NSArray<NSString *> *)keys { return [onScreenControls addMNKButtonForKeys:keys]; }
 - (BOOL)setMNKBinding:(NSString *)key forSlot:(NSString *)slot { return [onScreenControls setMNKBinding:key forSlot:slot]; }
 - (void)resetMNKBindings { [onScreenControls resetMNKBindings]; }
 - (BOOL)addMNKButtonForKey:(NSString *)key { return [onScreenControls addMNKButtonForKey:key]; }

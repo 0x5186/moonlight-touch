@@ -38,6 +38,9 @@
 - (NSArray<NSString *> *)mnkSlots;
 - (NSArray<NSString *> *)mnkAvailableKeys;
 - (NSString *)mnkBindingNameForSlot:(NSString *)slot;
+- (NSArray<NSString *> *)mnkBindingKeysForSlot:(NSString *)slot;
+- (BOOL)setMNKBindings:(NSArray<NSString *> *)keys forSlot:(NSString *)slot;
+- (BOOL)addMNKButtonForKeys:(NSArray<NSString *> *)keys;
 - (BOOL)setMNKBinding:(NSString *)key forSlot:(NSString *)slot;
 - (void)resetMNKBindings;
 - (BOOL)addMNKButtonForKey:(NSString *)key;
@@ -49,13 +52,19 @@
 @property (nonatomic, weak) StreamView *streamView;
 @property (nonatomic, copy) NSString *slot;
 @property (nonatomic) BOOL choosingKey;
+@property (nonatomic, strong) NSMutableOrderedSet<NSString *> *selectedKeys;
 @end
 
 @implementation TouchMNKBindingsController
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.title=self.choosingKey ? (self.slot ? [NSString stringWithFormat:@"Bind %@",self.slot] : @"Add HUD button") : @"Key Bindings";
-    if (!self.choosingKey) {
+    if (self.choosingKey) {
+        NSArray *existing=self.slot ? [self.streamView mnkBindingKeysForSlot:self.slot] : @[];
+        self.selectedKeys=[NSMutableOrderedSet orderedSetWithArray:existing ?: @[]];
+        self.navigationItem.rightBarButtonItem=[[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemSave target:self action:@selector(saveKeys)];
+        [self refreshKeySelection];
+    } else {
         self.navigationItem.rightBarButtonItem=[[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemDone target:self action:@selector(closeEditor)];
         self.navigationItem.leftBarButtonItem=[[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemAdd target:self action:@selector(addButton)];
     }
@@ -65,13 +74,24 @@
     [self.tableView reloadData];
 }
 - (void)closeEditor { [self dismissViewControllerAnimated:YES completion:nil]; }
+- (void)refreshKeySelection {
+    self.navigationItem.rightBarButtonItem.enabled=self.selectedKeys.count>0;
+    self.navigationItem.prompt=[NSString stringWithFormat:@"%lu selected — tap Save to apply",(unsigned long)self.selectedKeys.count];
+}
+- (void)saveKeys {
+    if (!self.selectedKeys.count) return;
+    NSArray *keys=[self.selectedKeys.array copy];
+    BOOL ok=self.slot ? [self.streamView setMNKBindings:keys forSlot:self.slot] : [self.streamView addMNKButtonForKeys:keys];
+    if (ok) [self.navigationController popViewControllerAnimated:YES];
+    else [self showError:@"Could not save these keys. Check that MNK mode is active and that fewer than 8 extra buttons exist."];
+}
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return self.choosingKey ? 1 : 2; }
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
     if (self.choosingKey) return [self.streamView mnkAvailableKeys].count;
     return section==0 ? [self.streamView mnkSlots].count : 2;
 }
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
-    if (self.choosingKey) return @"Choose one keyboard key, click, or wheel step.";
+    if (self.choosingKey) return @"Select one or more keys, mouse buttons or wheel steps, then tap Save. Selected keys are held together until release; wheel steps fire once per press.";
     return section==1 ? @"Add up to 8 extra buttons. Swipe an extra button left to delete it. Use Edit HUD to move and resize buttons. Reset restores the default bindings and removes extras." : nil;
 }
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
@@ -79,12 +99,14 @@
     if (!cell) cell=[[UITableViewCell alloc] initWithStyle:UITableViewCellStyleValue1 reuseIdentifier:@"MNKBinding"];
     cell.accessoryType=UITableViewCellAccessoryNone;
     cell.detailTextLabel.text=nil;
+    cell.detailTextLabel.numberOfLines=2;
+    cell.detailTextLabel.lineBreakMode=NSLineBreakByTruncatingTail;
     if (@available(iOS 13.0, *)) cell.textLabel.textColor=UIColor.labelColor;
     else cell.textLabel.textColor=UIColor.blackColor;
     if (self.choosingKey) {
         NSString *key=[self.streamView mnkAvailableKeys][indexPath.row];
         cell.textLabel.text=key;
-        if (self.slot && [key isEqualToString:[self.streamView mnkBindingNameForSlot:self.slot]]) cell.accessoryType=UITableViewCellAccessoryCheckmark;
+        if ([self.selectedKeys containsObject:key]) cell.accessoryType=UITableViewCellAccessoryCheckmark;
     } else if (indexPath.section==0) {
         NSString *slot=[self.streamView mnkSlots][indexPath.row];
         cell.textLabel.text=slot;
@@ -107,9 +129,10 @@
         NSArray *keys=[self.streamView mnkAvailableKeys];
         if (indexPath.row>=keys.count) return;
         NSString *key=keys[indexPath.row];
-        BOOL ok=self.slot ? [self.streamView setMNKBinding:key forSlot:self.slot] : [self.streamView addMNKButtonForKey:key];
-        if (ok) [self.navigationController popViewControllerAnimated:YES];
-        else [self showError:@"Could not save this key. Check that MNK mode is active and that fewer than 8 extra buttons exist."];
+        if ([self.selectedKeys containsObject:key]) [self.selectedKeys removeObject:key];
+        else [self.selectedKeys addObject:key];
+        [self refreshKeySelection];
+        [tableView reloadRowsAtIndexPaths:@[indexPath] withRowAnimation:UITableViewRowAnimationNone];
         return;
     }
     if (indexPath.section==1 && indexPath.row==1) {
@@ -557,6 +580,46 @@
     nav.modalPresentationStyle=UIModalPresentationFullScreen;
     [self presentViewController:nav animated:YES completion:nil];
 }
+- (void)showMNKMovementSettings {
+    NSUserDefaults *d=NSUserDefaults.standardUserDefaults;
+    NSString *key=@"MoonlightMNKMoveDeadZone";
+    UIAlertController *a=[UIAlertController alertControllerWithTitle:@"MNK Movement Settings"
+        message:@"Joystick dead zone: 0–80% of its radius. Default: 30%. Increase it if small finger movements trigger ZQSD/WASD. Diagonal filtering is always enabled."
+        preferredStyle:UIAlertControllerStyleAlert];
+    [a addTextFieldWithConfigurationHandler:^(UITextField *field){
+        field.keyboardType=UIKeyboardTypeNumberPad;
+        field.placeholder=@"Dead zone (%)";
+        field.text=[([d objectForKey:key] ?: @30) stringValue];
+    }];
+    [a addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
+    [a addAction:[UIAlertAction actionWithTitle:@"Reset" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){
+        [self->_streamView releaseTouchInputs];
+        [d removeObjectForKey:key];
+    }]];
+    __weak UIAlertController *weakAlert=a;
+    UIAlertAction *save=[UIAlertAction actionWithTitle:@"Save" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){
+        NSString *value=weakAlert.textFields.firstObject.text;
+        if (!value.length) return;
+        NSScanner *scanner=[NSScanner scannerWithString:value];
+        NSInteger percent=0;
+        if ([scanner scanInteger:&percent] && scanner.isAtEnd && percent>=0 && percent<=80) {
+            [self->_streamView releaseTouchInputs];
+            [d setInteger:percent forKey:key];
+        }
+    }];
+    [a addAction:save];
+    // Keep Save disabled until a valid value is entered.
+    UITextField *field=a.textFields.firstObject;
+    [field addTarget:self action:@selector(validateMNKDeadZoneField:) forControlEvents:UIControlEventEditingChanged];
+    [self presentViewController:a animated:YES completion:^{ [self validateMNKDeadZoneField:field]; }];
+}
+- (void)validateMNKDeadZoneField:(UITextField *)field {
+    UIAlertController *a=(UIAlertController *)self.presentedViewController;
+    if (![a isKindOfClass:UIAlertController.class] || a.textFields.firstObject!=field) return;
+    NSScanner *scanner=[NSScanner scannerWithString:field.text ?: @""];
+    NSInteger percent=0;
+    a.actions.lastObject.enabled=[scanner scanInteger:&percent] && scanner.isAtEnd && percent>=0 && percent<=80;
+}
 - (void)showMNKSensitivity {
     NSUserDefaults *d=NSUserDefaults.standardUserDefaults;
     UIAlertController *a=[UIAlertController alertControllerWithTitle:@"Mouse Sensitivity" message:@"Relative mouse movement multiplier (0.1–10). Default: 2.0 per axis." preferredStyle:UIAlertControllerStyleAlert];
@@ -604,6 +667,9 @@
         }]];
         [menu addAction:[UIAlertAction actionWithTitle:@"Mouse Sensitivity" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(0.4*NSEC_PER_SEC)),dispatch_get_main_queue(),^{ [self showMNKSensitivity]; });
+        }]];
+        [menu addAction:[UIAlertAction actionWithTitle:@"MNK Movement Settings" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(0.4*NSEC_PER_SEC)),dispatch_get_main_queue(),^{ [self showMNKMovementSettings]; });
         }]];
         BOOL azerty=[NSUserDefaults.standardUserDefaults boolForKey:@"MoonlightMNKAzerty"];
         [menu addAction:[UIAlertAction actionWithTitle:(azerty?@"Movement: ZQSD (switch to WASD)":@"Movement: WASD (switch to ZQSD)") style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){
