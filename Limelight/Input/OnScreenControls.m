@@ -48,6 +48,9 @@
 - (void)drawPadLabels;
 - (void)clearPadLabels;
 - (void)refreshPadButtons;
+- (void)padClaimAim:(UITouch *)touch origin:(CGPoint)origin previousSample:(BOOL)previousSample;
+- (BOOL)padFullTouchDown:(NSSet *)touches;
+- (BOOL)padFullTouchUp:(NSSet *)touches;
 @end
 
 @implementation OnScreenControls {
@@ -85,6 +88,7 @@
     CGPoint _aimFiltered;
     NSUInteger _aimGeneration;
     NSMapTable<UITouch *, NSString *> *_padTouches;
+    NSMutableOrderedSet<UITouch *> *_padFreeAimTouches;
     NSMutableDictionary<NSString *, CALayer *> *_padExtraLayers;
     NSMutableSet<NSString *> *_padLatched;
     int _padFlags;
@@ -188,6 +192,7 @@ static float L3_Y;
     _mnkFreeAimTouches = [NSMutableOrderedSet orderedSet];
     _mnkExtraLayers = [NSMutableDictionary dictionary];
     _padTouches = [NSMapTable strongToStrongObjectsMapTable];
+    _padFreeAimTouches = [NSMutableOrderedSet orderedSet];
     _padExtraLayers = [NSMutableDictionary dictionary];
     _padLatched = [NSMutableSet set];
     _swapABXY = streamConfig.swapABXYButtons;
@@ -1263,14 +1268,21 @@ static double TouchSetting(NSString *key, double fallback, double minimum, doubl
         [_mnkButtons removeAllObjects]; [_mnkFreeAimTouches removeAllObjects]; _mnkDirections=[NSSet set];
         _mnkMoveTouch=nil; _mnkAimTouch=nil; _mnkRemainder=CGPointZero;
         _leftStick.position=_leftStickBackground.position;
+    } else if (_level == OnScreenControlsLevelFull) {
+        [_padTouches removeAllObjects]; [_padFreeAimTouches removeAllObjects];
+        [_padLatched removeAllObjects]; [_deadTouches removeAllObjects];
+        _padStickClick=NO; _lsTouch=nil; _rsTouch=nil;
+        [self resetRelativeAim];
+        [self refreshPadButtons];
+        [_controllerSupport updateLeftStick:_controller x:0 y:0];
+        [_controllerSupport updateRightStick:_controller x:0 y:0];
+        [_controllerSupport updateFinished:_controller];
+        l3Set=r3Set=NO; l3TouchStart=nil;
+        _l3Button.borderWidth=_r3Button.borderWidth=0;
     } else {
         NSMutableSet *active=[NSMutableSet setWithArray:_deadTouches];
         for (id touch in @[_aTouch ?: NSNull.null,_bTouch ?: NSNull.null,_xTouch ?: NSNull.null,_yTouch ?: NSNull.null,_dpadTouch ?: NSNull.null,_lsTouch ?: NSNull.null,_rsTouch ?: NSNull.null,_startTouch ?: NSNull.null,_selectTouch ?: NSNull.null,_l1Touch ?: NSNull.null,_r1Touch ?: NSNull.null,_l2Touch ?: NSNull.null,_r2Touch ?: NSNull.null,_l3Touch ?: NSNull.null,_r3Touch ?: NSNull.null]) if (touch != NSNull.null) [active addObject:touch];
-        for (UITouch *touch in _padTouches.keyEnumerator) [active addObject:touch];
-        [_padLatched removeAllObjects]; _padStickClick=NO;
         [self handleTouchUpEvent:active];
-        [_padTouches removeAllObjects];
-        if (_level == OnScreenControlsLevelFull) [self refreshPadButtons];
         [self resetRelativeAim];
         if (_controller && (_controller.lastButtonFlags || _controller.lastLeftTrigger || _controller.lastRightTrigger || _controller.lastLeftStickX || _controller.lastLeftStickY || _controller.lastRightStickX || _controller.lastRightStickY)) {
             [_controllerSupport clearButtonFlag:_controller flags:_controller.lastButtonFlags];
@@ -1308,26 +1320,35 @@ static double TouchSetting(NSString *key, double fallback, double minimum, doubl
     double h=TouchSetting(@"TouchAimH",60,0,250), v=TouchSetting(@"TouchAimV",40,0,250);
     double ads=TouchSetting(@"TouchAimADS",30,0,100);
     double smooth=TouchSetting(@"TouchAimSmooth",15,0,95);
-    double accel=TouchSetting(@"TouchAimAccel",10,0,300);
+    // Dose is a blend toward a fast-turn stick output, not a multiplier of base sensitivity.
+    double dose=TouchSetting(@"TouchAimTurnDose",70,0,100)/100;
     BOOL aiming=_padADS || _l2Touch != nil, firing=_padFire || _r2Touch != nil;
     if (aiming) {
         h=TouchSetting(@"TouchAimADSH",h*ads/100,0,250);
         v=TouchSetting(@"TouchAimADSV",v*ads/100,0,250);
         smooth=TouchSetting(@"TouchAimADSSmooth",smooth,0,95);
-        accel=TouchSetting(@"TouchAimADSAccel",accel,0,300);
+        dose=TouchSetting(@"TouchAimADSTurnDose",0,0,100)/100;
     }
     double speed=hypot(dx,dy), noise=TouchSetting(@"TouchAimNoise",0,0,100);
     if (speed<=noise) { dx=dy=0; speed=0; }
     else if (noise>0) { double factor=(speed-noise)/speed; dx*=factor; dy*=factor; speed-=noise; }
-    double onset=TouchSetting(@"TouchAimAccelStart",150,0,1000);
-    double full=fmax(onset+1,TouchSetting(@"TouchAimAccelEnd",1200,100,3000));
+    double onset=TouchSetting(@"TouchAimTurnThreshold",350,50,1500);
+    // Keep a fixed smooth transition width proportional to the threshold.
+    double full=onset*2.5;
     double t=fmax(0,fmin(1,(speed-onset)/(full-onset)));
-    double boost=1+accel/100*t*t*(3-2*t);
+    double turnMix=dose*t*t*(3-2*t);
     double reference=TouchSetting(@"TouchAimReference",600,100,2000);
-    double x=dx*h*boost/(100*reference), y=dy*v*boost/(100*reference);
+    double x=dx*h/(100*reference), y=dy*v/(100*reference);
     double curve=TouchSetting(@"TouchAimCurve",100,25,300)/100;
+    double limit=TouchSetting(@"TouchAimMax",100,1,100)/100;
     double magnitude=hypot(x,y);
-    if (magnitude>0) { double shaped=pow(fmin(1,magnitude),curve); x*=shaped/magnitude; y*=shaped/magnitude; }
+    if (magnitude>0) {
+        double base=fmin(limit,pow(fmin(1,magnitude),curve));
+        // Preserve the base axis ratio and disabled axes. Only quick swipes
+        // blend toward the allowed maximum; slow swipes are unchanged.
+        double shaped=base+(limit-base)*turnMix;
+        x*=shaped/magnitude; y*=shaped/magnitude;
+    }
     if (firing && speed>0) {
         double gain=TouchSetting(@"TouchAimFireGain",100,0,250)/100;
         x*=gain; y*=gain;
@@ -1337,10 +1358,11 @@ static double TouchSetting(NSString *key, double fallback, double minimum, doubl
     if ([NSUserDefaults.standardUserDefaults boolForKey:@"TouchAimInvertX"]) x=-x;
     if ([NSUserDefaults.standardUserDefaults boolForKey:@"TouchAimInvertY"]) y=-y;
     double alpha=smooth<=0?1:1-pow(smooth/100,dt*60);
+    // Quick turns must not be swallowed by a high precision smoothing setting.
+    alpha+=(1-alpha)*turnMix;
     x=_aimFiltered.x+(x-_aimFiltered.x)*alpha;
     y=_aimFiltered.y+(y-_aimFiltered.y)*alpha;
     magnitude=hypot(x,y);
-    double limit=TouchSetting(@"TouchAimMax",100,1,100)/100;
     if (magnitude>limit) { x*=limit/magnitude; y*=limit/magnitude; magnitude=limit; }
     _aimFiltered=CGPointMake(x,y);
     double minimum=fmin(limit,TouchSetting(@"TouchAimMin",0,0,40)/100);
@@ -1358,10 +1380,102 @@ static double TouchSetting(NSString *key, double fallback, double minimum, doubl
     });
 }
 
+
+- (void)padClaimAim:(UITouch *)touch origin:(CGPoint)origin previousSample:(BOOL)previousSample {
+    _rsTouch=touch; _rsAnchor=origin;
+    [self resetRelativeAim];
+    _aimPrevious=origin;
+    _aimTimestamp=touch ? touch.timestamp-(previousSample?1.0/60.0:0) : 0;
+    [_controllerSupport updateRightStick:_controller x:0 y:0];
+}
+- (BOOL)padFullTouchDown:(NSSet *)touches {
+    // All touchscreen fingers stay in the controller path. Buttons never
+    // own the camera unless a swipe actually begins on one.
+    for (UITouch *touch in touches) {
+        if ([_padTouches objectForKey:touch] || touch==_lsTouch || [_padFreeAimTouches containsObject:touch]) continue;
+        CGPoint p=[touch locationInView:_view];
+        NSString *slot=[self padSlotAtPoint:p dpadOnly:NO];
+        if (slot) {
+            [_padTouches setObject:slot forKey:touch];
+            if ([self padSlotLatches:slot]) {
+                if ([_padLatched containsObject:slot]) [_padLatched removeObject:slot];
+                else [_padLatched addObject:slot];
+            }
+        } else if (!_lsTouch && _leftStickBackground.superlayer && CGRectContainsPoint(_leftStickBackground.frame,p)) {
+            _lsTouch=touch;
+            if (l3TouchStart && -[l3TouchStart timeIntervalSinceNow]*1000 < TouchSetting(@"TouchPadSprintWindow",100,0,500)) _padStickClick=YES;
+        } else if (_rightStick.superlayer && p.x>=CGRectGetMidX(_view.bounds)) {
+            [_padFreeAimTouches addObject:touch];
+        } else {
+            // Reserve unused screen areas so the legacy mouse/keyboard touch
+            // handler cannot interpret a third gamepad finger as a gesture.
+            [_deadTouches addObject:touch];
+        }
+    }
+    if (_padFreeAimTouches.count && (!_rsTouch || ![_padFreeAimTouches containsObject:_rsTouch])) {
+        UITouch *next=_padFreeAimTouches.firstObject;
+        [self padClaimAim:next origin:[next locationInView:_view] previousSample:NO];
+    }
+    [self refreshPadButtons];
+    [_controllerSupport updateFinished:_controller];
+    return YES;
+}
+- (BOOL)padFullTouchUp:(NSSet *)touches {
+    BOOL lostAim=NO;
+    for (UITouch *touch in touches) {
+        [_padTouches removeObjectForKey:touch];
+        [_padFreeAimTouches removeObject:touch]; [_deadTouches removeObject:touch];
+        if (touch==_lsTouch) {
+            _lsTouch=nil; _padStickClick=NO; l3TouchStart=[NSDate date];
+            [CATransaction begin]; [CATransaction setDisableActions:YES];
+            _leftStick.position=_leftStickBackground.position; [CATransaction commit];
+            [_controllerSupport updateLeftStick:_controller x:0 y:0];
+        }
+        if (touch==_rsTouch) { _rsTouch=nil; lostAim=YES; }
+    }
+    if (lostAim) {
+        UITouch *next=_padFreeAimTouches.firstObject;
+        [self padClaimAim:next origin:next?[next locationInView:_view]:CGPointZero previousSample:NO];
+    }
+    [self refreshPadButtons];
+    [_controllerSupport updateFinished:_controller];
+    return YES;
+}
+
 - (BOOL) handleTouchMovedEvent:touches {
     if (_mnkMode) return [self mnkTouchMoved:touches];
     BOOL updated = false;
     BOOL buttonTouch = false;
+    if (_level==OnScreenControlsLevelFull) {
+        // Prefer a free camera finger. If no free finger exists, an actual
+        // button swipe may steer, without changing its held action.
+        UITouch *candidate=nil;
+        if (_padFreeAimTouches.count) {
+            if ((!_rsTouch || ![_padFreeAimTouches containsObject:_rsTouch])) candidate=_padFreeAimTouches.firstObject;
+        } else if (TouchSetting(@"TouchPadButtonAim",1,0,1)>0) {
+            BOOL ownerMoving=_rsTouch && [touches containsObject:_rsTouch];
+            if (ownerMoving) {
+                CGPoint p=[_rsTouch locationInView:_view], prev=[_rsTouch previousLocationInView:_view];
+                ownerMoving=hypot(p.x-prev.x,p.y-prev.y)>0.5;
+            }
+            if (!ownerMoving) {
+                double best=1.5;
+                for (UITouch *touch in touches) {
+                    NSString *slot=[_padTouches objectForKey:touch];
+                    if (!slot || [self padIsDpad:slot] || touch==_rsTouch) continue;
+                    CGPoint p=[touch locationInView:_view], prev=[touch previousLocationInView:_view];
+                    double distance=hypot(p.x-prev.x,p.y-prev.y);
+                    if (distance>best) { best=distance; candidate=touch; }
+                }
+            }
+        }
+        if (candidate) {
+            BOOL moved=[touches containsObject:candidate];
+            CGPoint origin=moved?[candidate previousLocationInView:_view]:[candidate locationInView:_view];
+            [self padClaimAim:candidate origin:origin previousSample:moved];
+            updated=YES;
+        }
+    }
     CGPoint lsCenter = _leftStickBackground.position;
     float rx = MAX(1, _leftStickBackground.bounds.size.width / 2);
     float ry = MAX(1, _leftStickBackground.bounds.size.height / 2);
@@ -1380,17 +1494,6 @@ static double TouchSetting(NSString *key, double fallback, double minimum, doubl
                 if (next && ![next isEqualToString:padSlot]) {
                     [_padTouches setObject:next forKey:touch]; [self refreshPadButtons]; updated=YES;
                 }
-            }
-        }
-        if (_level == OnScreenControlsLevelFull && _rsTouch == nil && padSlot &&
-            ![self padIsDpad:padSlot] && TouchSetting(@"TouchPadButtonAim",1,0,1)>0) {
-            CGPoint previous = [touch previousLocationInView:_view];
-            if (hypot(touchLocation.x - previous.x, touchLocation.y - previous.y) > 0.5) {
-                _rsTouch = touch;
-                _rsAnchor = previous;
-                [self startRelativeAim:touch];
-                _aimPrevious = previous;
-                _aimTimestamp = touch.timestamp - 0.016;
             }
         }
         if (touch == _lsTouch) {
@@ -1513,27 +1616,17 @@ static double TouchSetting(NSString *key, double fallback, double minimum, doubl
     if (updated) {
         [_controllerSupport updateFinished:_controller];
     }
-    return updated || buttonTouch;
+    return _level==OnScreenControlsLevelFull || updated || buttonTouch;
 }
 
 - (BOOL)handleTouchDownEvent:touches {
     if (_mnkMode) return [self mnkTouchDown:touches];
+    if (_level==OnScreenControlsLevelFull) return [self padFullTouchDown:touches];
     BOOL updated = false;
     BOOL stickTouch = false;
     for (UITouch* touch in touches) {
         CGPoint touchLocation = [touch locationInView:_view];
         
-        if (_level == OnScreenControlsLevelFull) {
-            NSString *slot=[self padSlotAtPoint:touchLocation dpadOnly:NO];
-            if (slot) {
-                [_padTouches setObject:slot forKey:touch];
-                if ([self padSlotLatches:slot]) {
-                    if ([_padLatched containsObject:slot]) [_padLatched removeObject:slot];
-                    else [_padLatched addObject:slot];
-                }
-                [self refreshPadButtons]; updated=YES; continue;
-            }
-        }
         if (_aButton.superlayer != nil && [_aButton.presentationLayer hitTest:touchLocation]) {
             [_controllerSupport setButtonFlag:_controller flags:A_FLAG];
             _aTouch = touch;
@@ -1647,14 +1740,10 @@ static double TouchSetting(NSString *key, double fallback, double minimum, doubl
 
 - (BOOL)handleTouchUpEvent:touches {
     if (_mnkMode) return [self mnkTouchUp:touches];
+    if (_level==OnScreenControlsLevelFull) return [self padFullTouchUp:touches];
     BOOL updated = false;
     BOOL touched = false;
     for (UITouch* touch in touches) {
-        if ([_padTouches objectForKey:touch]) {
-            [_padTouches removeObjectForKey:touch];
-            if (touch==_rsTouch) { _rsTouch=nil; [self resetRelativeAim]; [_controllerSupport updateRightStick:_controller x:0 y:0]; }
-            [self refreshPadButtons]; updated=YES; continue;
-        }
         if (touch == _rsTouch && (touch == _aTouch || touch == _bTouch || touch == _xTouch || touch == _yTouch || touch == _dpadTouch || touch == _startTouch || touch == _selectTouch || touch == _l1Touch || touch == _r1Touch || touch == _l2Touch || touch == _r2Touch || touch == _l3Touch || touch == _r3Touch)) {
             _rsTouch = nil;
             [self resetRelativeAim];

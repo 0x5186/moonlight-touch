@@ -189,19 +189,18 @@
     double v=[d objectForKey:@"TouchAimV"]?[d doubleForKey:@"TouchAimV"]:40;
     double ads=[d objectForKey:@"TouchAimADS"]?[d doubleForKey:@"TouchAimADS"]:30;
     NSNumber *smooth=[d objectForKey:@"TouchAimSmooth"] ?: @15;
-    NSNumber *accel=[d objectForKey:@"TouchAimAccel"] ?: @10;
     return @[
       @{@"title":@"Aim mode and sensitivity", @"footer":@"Relative swipe uses finger speed; floating stick uses distance from the touch anchor. Settings with % are normalized stick values, not degrees.",
         @"rows":@[@[@"TouchAimFloating",@"Floating stick (off = relative swipe)",@0,@0,@1,@"switch"],@[@"TouchAimH",@"Horizontal sensitivity",@60,@0,@250,@"%"],@[@"TouchAimV",@"Vertical sensitivity",@40,@0,@250,@"%"],@[@"TouchAimInvertX",@"Invert horizontal",@0,@0,@1,@"switch"],@[@"TouchAimInvertY",@"Invert vertical",@0,@0,@1,@"switch"],@[@"TouchAimCurve",@"Response curve",@100,@25,@300,@"%"],@[@"TouchAimMax",@"Maximum stick output",@100,@1,@100,@"%"],@[@"TouchAimStickDeadZone",@"Floating stick dead zone",@10,@0,@80,@"%"]]},
       @{@"title":@"Relative swipe precision", @"footer":@"Higher smoothing reduces jitter but adds delay. Curve above 100% favors fine control. Minimum output can compensate for a game's own stick dead zone.",
         @"rows":@[@[@"TouchAimSmooth",@"Smoothing",@15,@0,@95,@"%"],@[@"TouchAimNoise",@"Ignore very slow motion",@0,@0,@100,@" pt/s"],@[@"TouchAimReference",@"Reference swipe speed",@600,@100,@2000,@" pt/s"],@[@"TouchAimMin",@"Minimum nonzero output",@0,@0,@40,@"%"],@[@"TouchAimIdleMs",@"Return-to-center delay",@35,@16,@100,@" ms"]]},
-      @{@"title":@"Swipe acceleration", @"footer":@"Slow swipes use base sensitivity. Above the start speed, gain ramps smoothly up to 1 + acceleration/100. End speed must be above start speed (automatically enforced).",
-        @"rows":@[@[@"TouchAimAccel",@"Acceleration gain",@10,@0,@300,@"%"],@[@"TouchAimAccelStart",@"Acceleration starts at",@150,@0,@1000,@" pt/s"],@[@"TouchAimAccelEnd",@"Full acceleration at",@1200,@100,@3000,@" pt/s"]]},
+      @{@"title":@"Quick turn acceleration", @"footer":@"Keep your normal sensitivity low for precision. A fast swipe blends toward the maximum stick output. Dose controls how much extra speed you get; threshold controls how fast your finger must move. Start at 70% and 350 pt/s. Applies to relative swipe only.",
+        @"rows":@[@[@"TouchAimTurnDose",@"Quick turn dose",@70,@0,@100,@"%"],@[@"TouchAimTurnThreshold",@"Fast swipe threshold",@350,@50,@1500,@" pt/s"]]},
       @{@"title":@"ADS (LT)", @"footer":@"Independent aim settings when the virtual left trigger is active, including remapped buttons.",
-        @"rows":@[@[@"TouchAimADSH",@"ADS horizontal",@(h*ads/100),@0,@250,@"%"],@[@"TouchAimADSV",@"ADS vertical",@(v*ads/100),@0,@250,@"%"],@[@"TouchAimADSSmooth",@"ADS smoothing",smooth,@0,@95,@"%"],@[@"TouchAimADSAccel",@"ADS acceleration",accel,@0,@300,@"%"]]},
-      @{@"title":@"Firing (RT) / Unity testing", @"footer":@"Optional sensitivity and signed vertical bias only during an active relative swipe while RT is held. Positive bias points down before axis inversion. Zero bias disables it; no automatic movement when idle.",
-        @"rows":@[@[@"TouchAimFireGain",@"Firing sensitivity multiplier",@100,@0,@250,@"%"],@[@"TouchAimRecoilBias",@"Vertical swipe bias",@0,@-50,@50,@"%"]]},
-      @{@"title":@"Touch buttons", @"footer":@"Enable swipe aiming while holding HUD buttons, or use a separate aim finger. LT latch applies to the LT HUD slot. Trigger strengths apply to all bindings.",
+        @"rows":@[@[@"TouchAimADSH",@"ADS horizontal",@(h*ads/100),@0,@250,@"%"],@[@"TouchAimADSV",@"ADS vertical",@(v*ads/100),@0,@250,@"%"],@[@"TouchAimADSSmooth",@"ADS smoothing",smooth,@0,@95,@"%"],@[@"TouchAimADSTurnDose",@"ADS quick turn dose",@0,@0,@100,@"%"]]},
+      @{@"title":@"Recoil and firing sensitivity (RT)", @"footer":@"These settings change manual camera swipes only while RT is held, even when RT is mapped to a custom button. Other fingers can still move, aim and press buttons. 100% firing sensitivity and 0% recoil bias leave normal aiming unchanged. No automatic movement when idle.",
+        @"rows":@[@[@"TouchAimFireGain",@"Firing sensitivity multiplier",@100,@0,@250,@"%"],@[@"TouchAimRecoilBias",@"Recoil: vertical swipe bias",@0,@-50,@50,@"%"]]},
+      @{@"title":@"Touch buttons", @"footer":@"Buttons and camera are independent. If a separate camera finger is present it always has priority over button swipes. LT latch applies to the LT HUD slot. Trigger strengths apply to all bindings.",
         @"rows":@[@[@"TouchPadButtonAim",@"Aim by swiping on buttons",@1,@0,@1,@"switch"],@[@"TouchPadToggleADS",@"Toggle LT instead of hold",@0,@0,@1,@"switch"],@[@"TouchPadLTStrength",@"LT trigger strength",@100,@1,@100,@"%"],@[@"TouchPadRTStrength",@"RT trigger strength",@100,@1,@100,@"%"]]}
     ];
 }
@@ -212,6 +211,8 @@
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.title=self.movementOnly ? @"Movement Settings" : @"Controller Settings";
+    self.tableView.rowHeight=UITableViewAutomaticDimension;
+    self.tableView.estimatedRowHeight=88;
     self.groups=self.movementOnly ? [self movementGroups] : [self aimGroups];
     self.navigationItem.rightBarButtonItem=[[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemDone target:self action:@selector(closeTuning)];
     self.navigationItem.leftBarButtonItem=[[UIBarButtonItem alloc] initWithTitle:@"Reset" style:UIBarButtonItemStylePlain target:self action:@selector(resetTuning)];
@@ -223,11 +224,52 @@
     [a addAction:[UIAlertAction actionWithTitle:@"Reset" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action){
         NSUserDefaults *d=NSUserDefaults.standardUserDefaults;
         for (NSDictionary *group in self.groups) for (NSArray *row in group[@"rows"]) [d removeObjectForKey:row[0]];
-        if (!self.movementOnly) [d removeObjectForKey:@"TouchAimADS"];
+        if (!self.movementOnly) {
+            for (NSString *key in @[@"TouchAimADS",@"TouchAimAccel",@"TouchAimAccelStart",@"TouchAimAccelEnd",@"TouchAimADSAccel"]) [d removeObjectForKey:key];
+        }
         self.groups=self.movementOnly ? [self movementGroups] : [self aimGroups];
         [self.tableView reloadData];
     }]];
     [self presentViewController:a animated:YES completion:nil];
+}
+- (NSString *)explanationForKey:(NSString *)key {
+    static NSDictionary *help;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ help=@{
+        @"TouchAimFloating":@"Off: swipe to steer the camera using finger speed. On: drag away from the touch anchor and hold to keep turning. Quick turn acceleration works only when this is off.",
+        @"TouchAimH":@"Controls normal left/right camera response. Lower it for precise aiming; use Quick turn dose instead of raising this if fast turns are too slow. 0 disables horizontal input.",
+        @"TouchAimV":@"Controls normal up/down camera response. Lower than horizontal often feels more stable. 0 disables vertical input.",
+        @"TouchAimInvertX":@"On reverses left and right camera movement.",
+        @"TouchAimInvertY":@"On reverses up and down camera movement.",
+        @"TouchAimCurve":@"100% is linear. 150% softens small swipes for precision; 75% makes small swipes more reactive. Quick turn still blends toward the maximum.",
+        @"TouchAimMax":@"Caps the virtual right stick output. Keep 100% if you want the fastest turn your game allows; a low cap limits even quick turns.",
+        @"TouchAimStickDeadZone":@"Floating stick only: ignores movement near the touch anchor. 10% ignores the first tenth of the stick radius.",
+        @"TouchAimSmooth":@"Reduces jitter in ordinary swipes. 0% is immediate; 20–35% is a good starting range; very high values add lag. Quick turns partially bypass smoothing.",
+        @"TouchAimNoise":@"Ignores tiny, slow finger motion in screen points per second. Increase if the camera shakes when you try to stay still. Too high removes fine control.",
+        @"TouchAimReference":@"The finger speed used to scale ordinary sensitivity. Higher values make all ordinary swipes slower. Leave at 600 pt/s unless you need to change the overall feel.",
+        @"TouchAimMin":@"Minimum nonzero right-stick output, useful if the game ignores tiny stick values. 0% preserves the finest movement. Increase only if small swipes do nothing.",
+        @"TouchAimIdleMs":@"Time after the last swipe before the right stick returns to center. Lower is more immediate; higher tolerates irregular touch samples but may feel less responsive.",
+        @"TouchAimTurnDose":@"0% disables quick turn. 50% blends halfway from normal output toward the maximum on a very fast swipe; 100% can reach the maximum. Slow swipes keep your existing sensitivity exactly. Start at 70%.",
+        @"TouchAimTurnThreshold":@"Speed at which the extra turn begins. Lower it if fast swipes never trigger; raise it if ordinary swipes turn too quickly. At 2.5 times this speed the full dose applies.",
+        @"TouchAimADSH":@"Normal horizontal sensitivity with LT held. Adjust separately for scoped aiming. The default derives from your base sensitivity and legacy ADS percentage.",
+        @"TouchAimADSV":@"Normal vertical sensitivity with LT held. Adjust independently for fine vertical aiming.",
+        @"TouchAimADSSmooth":@"Smoothing while LT is active. Higher is steadier but adds delay. Only affects relative swipe.",
+        @"TouchAimADSTurnDose":@"Independent quick-turn dose while LT is active. 0% keeps scoped aiming precise; raise if you also want fast turns while aiming.",
+        @"TouchAimFireGain":@"Relative swipe sensitivity while RT is held. 100% changes nothing; 75% is softer; 125% is faster. Other buttons remain usable.",
+        @"TouchAimRecoilBias":@"Manual vertical swipe correction while RT is held. 0 disables it. Positive adds downward motion before axis inversion; negative adds upward motion. Applies only during a moving finger swipe, not while stationary.",
+        @"TouchPadButtonAim":@"On lets you drag a held HUD button to steer if no dedicated camera finger is active. Off restricts aiming to the free camera area. Holding RT never disables other buttons.",
+        @"TouchPadToggleADS":@"On makes the LT HUD slot toggle on/off with each press instead of holding. Off uses normal hold-to-aim. Remapped LT actions on other slots still work as hold.",
+        @"TouchPadLTStrength":@"Virtual left trigger pressure. 100% is fully pressed. Lower it for games that use analog trigger pressure.",
+        @"TouchPadRTStrength":@"Virtual right trigger pressure. 100% is fully pressed. Some games ignore low trigger values.",
+        @"TouchMoveSaturation":@"Distance from the center needed for full movement speed. 55% reaches full speed early; 100% requires moving to the edge.",
+        @"TouchMoveDeadZone":@"Radius around the center where no movement is sent. Increase if your character moves accidentally. Must be less than saturation.",
+        @"TouchMoveCurve":@"100% is linear. Above 100% gives more precision at low movement speeds; below 100% makes small joystick motions more responsive.",
+        @"TouchMoveMin":@"Minimum movement output once outside the dead zone. Increase only if the game ignores small analog inputs.",
+        @"TouchMoveInvertX":@"Reverses left/right movement.",
+        @"TouchMoveInvertY":@"Reverses forward/back movement.",
+        @"TouchPadSprintWindow":@"Maximum time between releasing and pressing the left stick to activate L3. 0 disables the shortcut. Larger values make double taps easier but can trigger accidentally."
+    }; });
+    return help[key] ?: @"Adjust to your preference.";
 }
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return self.groups.count; }
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section { return [self.groups[section][@"rows"] count]; }
@@ -238,15 +280,18 @@
     NSUserDefaults *d=NSUserDefaults.standardUserDefaults;
     double value=[d objectForKey:row[0]]?[d doubleForKey:row[0]]:[row[2] doubleValue];
     value=fmax([row[3] doubleValue],fmin([row[4] doubleValue],value));
-    UITableViewCell *cell=[[UITableViewCell alloc] initWithStyle:UITableViewCellStyleValue1 reuseIdentifier:nil];
-    cell.textLabel.text=row[1]; cell.textLabel.numberOfLines=2; cell.textLabel.adjustsFontSizeToFitWidth=YES;
-    if ([row[5] isEqualToString:@"switch"]) {
+    UITableViewCell *cell=[[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:nil];
+    BOOL isSwitch=[row[5] isEqualToString:@"switch"];
+    cell.textLabel.text=isSwitch?row[1]:[NSString stringWithFormat:@"%@   •   %.0f%@",row[1],value,row[5]];
+    cell.textLabel.numberOfLines=0;
+    cell.detailTextLabel.text=[self explanationForKey:row[0]];
+    cell.detailTextLabel.numberOfLines=0;
+    if (isSwitch) {
         UISwitch *toggle=[[UISwitch alloc] init]; toggle.on=value>0;
         toggle.accessibilityIdentifier=row[0]; toggle.accessibilityLabel=row[1];
         [toggle addTarget:self action:@selector(toggleChanged:) forControlEvents:UIControlEventValueChanged];
         cell.accessoryView=toggle; cell.selectionStyle=UITableViewCellSelectionStyleNone;
     } else {
-        cell.detailTextLabel.text=[NSString stringWithFormat:@"%.0f%@",value,row[5]];
         cell.accessoryType=UITableViewCellAccessoryDisclosureIndicator;
     }
     return cell;
@@ -258,7 +303,7 @@
     if ([row[5] isEqualToString:@"switch"]) return;
     NSUserDefaults *d=NSUserDefaults.standardUserDefaults;
     double value=[d objectForKey:row[0]]?[d doubleForKey:row[0]]:[row[2] doubleValue];
-    UIAlertController *a=[UIAlertController alertControllerWithTitle:row[1] message:[NSString stringWithFormat:@"Range: %@ to %@%@. Default: %@%@",row[3],row[4],row[5],row[2],row[5]] preferredStyle:UIAlertControllerStyleAlert];
+    UIAlertController *a=[UIAlertController alertControllerWithTitle:row[1] message:[NSString stringWithFormat:@"%@\n\nRange: %@ to %@%@. Default: %@%@",[self explanationForKey:row[0]],row[3],row[4],row[5],row[2],row[5]] preferredStyle:UIAlertControllerStyleAlert];
     [a addTextFieldWithConfigurationHandler:^(UITextField *field){ field.keyboardType=UIKeyboardTypeNumbersAndPunctuation; field.text=[NSString stringWithFormat:@"%.0f",value]; }];
     [a addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
     [a addAction:[UIAlertAction actionWithTitle:@"Default" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){ [d removeObjectForKey:row[0]]; self.groups=self.movementOnly?[self movementGroups]:[self aimGroups]; [self.tableView reloadData]; }]];
@@ -383,6 +428,7 @@
 #else
     _exitSwipeRecognizer = [[UIScreenEdgePanGestureRecognizer alloc] initWithTarget:self action:@selector(edgeSwiped)];
     _exitSwipeRecognizer.edges = UIRectEdgeLeft;
+    _exitSwipeRecognizer.maximumNumberOfTouches = 1;
     _exitSwipeRecognizer.delaysTouchesBegan = NO;
     _exitSwipeRecognizer.delaysTouchesEnded = NO;
     

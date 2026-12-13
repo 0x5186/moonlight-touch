@@ -668,7 +668,7 @@ static const double X1_MOUSE_SPEED_DIVISOR = 2.5;
 
 - (void)touchesCancelled:(NSSet *)touches withEvent:(UIEvent *)event {
     [onScreenControls handleTouchUpEvent:touches];
-    if (![onScreenControls isMNKMode]) [touchHandler touchesCancelled:touches withEvent:event];
+    if (![onScreenControls isMNKMode] && [onScreenControls getLevel]!=OnScreenControlsLevelFull) [touchHandler touchesCancelled:touches withEvent:event];
     [self handleMouseButtonEvent:BUTTON_ACTION_RELEASE
                       forTouches:touches
                        withEvent:event];
