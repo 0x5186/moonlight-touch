@@ -70,6 +70,8 @@ static double TouchCurveGain(double speed,double threshold,double low,double mid
 - (void)refreshPadButtons;
 - (void)padClaimAim:(UITouch *)touch origin:(CGPoint)origin previousSample:(BOOL)previousSample;
 - (BOOL)padFullTouchDown:(NSSet *)touches;
+- (BOOL)padIsAimTriggerTouch:(UITouch *)touch;
+- (UITouch *)padPreferredAimTrigger;
 - (BOOL)padFullTouchUp:(NSSet *)touches;
 @end
 
@@ -1542,9 +1544,25 @@ static double TouchSetting(NSString *key, double fallback, double minimum, doubl
     _aimTimestamp=touch ? touch.timestamp-(previousSample?1.0/60.0:0) : 0;
     [_controllerSupport updateRightStick:_controller x:0 y:0];
 }
+- (BOOL)padIsAimTriggerTouch:(UITouch *)touch {
+    if (!touch) return NO;
+    NSString *slot=[_padTouches objectForKey:touch];
+    if (!slot) return NO;
+    NSArray *keys=[self padBindingKeysForSlot:slot];
+    // RT always wins over LT in a combined binding: firing fingers never aim.
+    return [keys containsObject:@"LT"] && ![keys containsObject:@"RT"];
+}
+- (UITouch *)padPreferredAimTrigger {
+    if ([self padIsAimTriggerTouch:_rsTouch]) return _rsTouch;
+    UITouch *best=nil;
+    for (UITouch *touch in _padTouches.keyEnumerator) {
+        if ([self padIsAimTriggerTouch:touch] && (!best || touch.timestamp<best.timestamp)) best=touch;
+    }
+    return best;
+}
 - (BOOL)padFullTouchDown:(NSSet *)touches {
-    // All touchscreen fingers stay in the controller path. Buttons never
-    // own the camera unless a swipe actually begins on one.
+    // LT may own the camera immediately, but RT never does. Free camera
+    // fingers retain priority; the trigger state is independent of ownership.
     if (!_padTouches.count && !_padFreeAimTouches.count && !_lsTouch) [self loadFPSConfig];
     for (UITouch *touch in touches) {
         if ([_padTouches objectForKey:touch] || touch==_lsTouch || [_padFreeAimTouches containsObject:touch]) continue;
@@ -1584,8 +1602,8 @@ static double TouchSetting(NSString *key, double fallback, double minimum, doubl
             [_deadTouches addObject:touch];
         }
     }
-    if (_padFreeAimTouches.count && (!_rsTouch || ![_padFreeAimTouches containsObject:_rsTouch])) {
-        UITouch *next=_padFreeAimTouches.firstObject;
+    UITouch *next=_padFreeAimTouches.count?((_rsTouch && [_padFreeAimTouches containsObject:_rsTouch])?_rsTouch:_padFreeAimTouches.firstObject):[self padPreferredAimTrigger];
+    if (next && next!=_rsTouch) {
         [self padClaimAim:next origin:[next locationInView:_view] previousSample:NO];
     }
     [self refreshPadButtons];
@@ -1607,7 +1625,7 @@ static double TouchSetting(NSString *key, double fallback, double minimum, doubl
         if (touch==_rsTouch) { _rsTouch=nil; lostAim=YES; }
     }
     if (lostAim) {
-        UITouch *next=_padFreeAimTouches.firstObject;
+        UITouch *next=_padFreeAimTouches.firstObject ?: [self padPreferredAimTrigger];
         [self padClaimAim:next origin:next?[next locationInView:_view]:CGPointZero previousSample:NO];
     }
     [self refreshPadButtons];
@@ -1625,6 +1643,9 @@ static double TouchSetting(NSString *key, double fallback, double minimum, doubl
         UITouch *candidate=nil;
         if (_padFreeAimTouches.count) {
             if ((!_rsTouch || ![_padFreeAimTouches containsObject:_rsTouch])) candidate=_padFreeAimTouches.firstObject;
+        } else if ([self padPreferredAimTrigger]) {
+            UITouch *lt=[self padPreferredAimTrigger];
+            if (lt!=_rsTouch) candidate=lt;
         } else if (TouchSetting(@"TouchPadButtonAim",1,0,1)>0) {
             BOOL ownerMoving=_rsTouch && [touches containsObject:_rsTouch];
             if (ownerMoving) {
@@ -1637,11 +1658,10 @@ static double TouchSetting(NSString *key, double fallback, double minimum, doubl
                     NSString *slot=[_padTouches objectForKey:touch];
                     if (!slot || [self padIsDpad:slot] || touch==_rsTouch) continue;
                     NSArray *keys=[self padBindingKeysForSlot:slot];
-                    BOOL trigger=[keys containsObject:@"LT"] || [keys containsObject:@"RT"];
-                    // Opt in to trigger-finger aiming; a held firing finger
-                    // should not wobble the camera in the stable FPS setup.
-                    if (trigger && TouchSetting(@"TouchFPSAimOnTrigger",0,0,1)<=0) continue;
-                    if (!trigger && TouchSetting(@"TouchFPSSlide",0,0,1)>0) continue;
+                    // LT has a dedicated ownership path above; RT is
+                    // permanently excluded even if remapped to an extra slot.
+                    if ([keys containsObject:@"LT"] || [keys containsObject:@"RT"]) continue;
+                    if (TouchSetting(@"TouchFPSSlide",0,0,1)>0) continue;
                     CGPoint p=[touch locationInView:_view], prev=[touch previousLocationInView:_view];
                     double distance=hypot(p.x-prev.x,p.y-prev.y);
                     if (distance>best) { best=distance; candidate=touch; }
@@ -1673,7 +1693,8 @@ static double TouchSetting(NSString *key, double fallback, double minimum, doubl
             // Do not steal LT/RT or the camera finger. The D-pad retains its
             // original sliding behavior; other slots slide only if enabled.
             NSArray *heldKeys=[self padBindingKeysForSlot:padSlot];
-            if (dpad || (slide && touch!=_rsTouch && ![self padSlotLatches:padSlot] && ![heldKeys containsObject:@"LT"] && ![heldKeys containsObject:@"RT"])) {
+            if ((dpad || (slide && touch!=_rsTouch && ![self padSlotLatches:padSlot])) &&
+                ![heldKeys containsObject:@"LT"] && ![heldKeys containsObject:@"RT"]) {
                 NSString *next=[self padSlotAtPoint:touchLocation dpadOnly:dpad];
                 NSArray *nextKeys=next?[self padBindingKeysForSlot:next]:@[];
                 if (next && ![next isEqualToString:padSlot] && ![self padSlotLatches:next] &&
