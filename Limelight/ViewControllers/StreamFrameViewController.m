@@ -35,6 +35,7 @@
 - (BOOL)isMNKMode;
 - (void)setMNKMode:(BOOL)enabled;
 - (void)releaseTouchInputs;
+- (void)refreshTouchConfiguration;
 - (void)beginHUDEditing;
 - (NSArray<NSString *> *)mnkSlots;
 - (NSArray<NSString *> *)mnkAvailableKeys;
@@ -179,6 +180,7 @@
 
 @interface TouchControllerTuningController : UITableViewController
 @property (nonatomic) BOOL movementOnly;
+@property (nonatomic, weak) StreamView *streamView;
 @property (nonatomic, strong) NSArray<NSDictionary *> *groups;
 @end
 @implementation TouchControllerTuningController
@@ -194,19 +196,22 @@
         @"rows":@[@[@"TouchAimFloating",@"Floating stick (off = relative swipe)",@0,@0,@1,@"switch"],@[@"TouchAimH",@"Horizontal sensitivity",@60,@0,@250,@"%"],@[@"TouchAimV",@"Vertical sensitivity",@40,@0,@250,@"%"],@[@"TouchAimInvertX",@"Invert horizontal",@0,@0,@1,@"switch"],@[@"TouchAimInvertY",@"Invert vertical",@0,@0,@1,@"switch"],@[@"TouchAimCurve",@"Response curve",@100,@25,@300,@"%"],@[@"TouchAimMax",@"Maximum stick output",@100,@1,@100,@"%"],@[@"TouchAimStickDeadZone",@"Floating stick dead zone",@10,@0,@80,@"%"]]},
       @{@"title":@"Relative swipe precision", @"footer":@"Higher smoothing reduces jitter but adds delay. Curve above 100% favors fine control. Minimum output can compensate for a game's own stick dead zone.",
         @"rows":@[@[@"TouchAimSmooth",@"Smoothing",@15,@0,@95,@"%"],@[@"TouchAimNoise",@"Ignore very slow motion",@0,@0,@100,@" pt/s"],@[@"TouchAimReference",@"Reference swipe speed",@600,@100,@2000,@" pt/s"],@[@"TouchAimMin",@"Minimum nonzero output",@0,@0,@40,@"%"],@[@"TouchAimIdleMs",@"Return-to-center delay",@35,@16,@100,@" ms"]]},
+      @{@"title":@"FPS stability / adaptive filtering", @"footer":@"Adaptive smoothing protects micro-movements and reduces lag on fast turns. Stop assist clears stale motion faster. Axis stabilization only affects nearly straight swipes.", @"rows":@[@[@"TouchFPSAdaptive",@"Adaptive smoothing",@65,@0,@100,@"%"],@[@"TouchFPSAxisLock",@"Straight swipe stabilization",@30,@0,@100,@"%"],@[@"TouchFPSStopAssist",@"Stop / reversal response",@70,@0,@100,@"%"],@[@"TouchFPSCoalesced",@"Process intermediate touch samples",@1,@0,@1,@"switch"],@[@"TouchFPSDebug",@"Live input diagnostics",@0,@0,@1,@"switch"]]},
+            @{@"title":@"Custom response curve", @"footer":@"Optional gain curve with separate normal, ADS and RT values. 100% leaves that speed range unchanged. Use the FPS Stable preset first.", @"rows":@[@[@"TouchFPSCustomCurve",@"Enable custom gain curve",@0,@0,@1,@"switch"],@[@"TouchFPSMicro",@"Normal micro gain",@80,@0,@200,@"%"],@[@"TouchFPSMid",@"Normal medium gain",@100,@0,@200,@"%"],@[@"TouchFPSFast",@"Normal fast gain",@100,@0,@200,@"%"],@[@"TouchFPSADSMicro",@"ADS micro gain",@80,@0,@200,@"%"],@[@"TouchFPSADSMid",@"ADS medium gain",@100,@0,@200,@"%"],@[@"TouchFPSADSFast",@"ADS fast gain",@100,@0,@200,@"%"],@[@"TouchFPSFireMicro",@"RT micro gain",@75,@0,@200,@"%"],@[@"TouchFPSFireMid",@"RT medium gain",@90,@0,@200,@"%"],@[@"TouchFPSFireFast",@"RT fast gain",@100,@0,@200,@"%"]]},
+            @{@"title":@"HUD comfort", @"footer":@"Hitboxes extend the touch area without changing the icon. Edit HUD also lets you set individual hitbox padding and priority. Trigger buttons stay held during other swipes.", @"rows":@[@[@"TouchFPSHitbox",@"Extra touch padding",@4,@0,@24,@" pt"],@[@"TouchFPSHaptics",@"Haptic button feedback",@0,@0,@1,@"switch"],@[@"TouchFPSSlide",@"Slide between non-trigger buttons",@0,@0,@1,@"switch"],@[@"TouchFPSButtonDrag",@"Button aiming threshold",@5,@0.5,@30,@" pt"],@[@"TouchFPSEdgeGuard",@"Ignore empty edge touches",@0,@0,@24,@" pt"]]},
       @{@"title":@"Quick turn acceleration", @"footer":@"Keep your normal sensitivity low for precision. A fast swipe blends toward the maximum stick output. Dose controls how much extra speed you get; threshold controls how fast your finger must move. Start at 70% and 350 pt/s. Applies to relative swipe only.",
         @"rows":@[@[@"TouchAimTurnDose",@"Quick turn dose",@70,@0,@100,@"%"],@[@"TouchAimTurnThreshold",@"Fast swipe threshold",@350,@50,@1500,@" pt/s"]]},
       @{@"title":@"ADS (LT)", @"footer":@"Independent aim settings when the virtual left trigger is active, including remapped buttons.",
         @"rows":@[@[@"TouchAimADSH",@"ADS horizontal",@(h*ads/100),@0,@250,@"%"],@[@"TouchAimADSV",@"ADS vertical",@(v*ads/100),@0,@250,@"%"],@[@"TouchAimADSSmooth",@"ADS smoothing",smooth,@0,@95,@"%"],@[@"TouchAimADSTurnDose",@"ADS quick turn dose",@0,@0,@100,@"%"]]},
-      @{@"title":@"Recoil and firing sensitivity (RT)", @"footer":@"These settings change manual camera swipes only while RT is held, even when RT is mapped to a custom button. Other fingers can still move, aim and press buttons. 100% firing sensitivity and 0% recoil bias leave normal aiming unchanged. No automatic movement when idle.",
-        @"rows":@[@[@"TouchAimFireGain",@"Firing sensitivity multiplier",@100,@0,@250,@"%"],@[@"TouchAimRecoilBias",@"Recoil: vertical swipe bias",@0,@-50,@50,@"%"]]},
+      @{@"title":@"Recoil and firing sensitivity (RT)", @"footer":@"These settings change manual camera swipes only while RT is held, even when RT is mapped to a custom button. Other fingers can still move, aim and press buttons. 100% firing sensitivity and 0% recoil bias leave normal aiming unchanged. No automatic movement when idle. Actual weapon recoil is controlled by the game on the PC.",
+        @"rows":@[@[@"TouchAimFireGain",@"Firing sensitivity multiplier",@100,@0,@250,@"%"],@[@"TouchAimRecoilBias",@"Recoil: vertical swipe bias",@0,@-50,@50,@"%"],@[@"TouchFPSFireVertical",@"RT vertical sensitivity multiplier",@100,@0,@200,@"%"],@[@"TouchFPSFireTurn",@"RT maximum quick turn dose",@20,@0,@100,@"%"],@[@"TouchFPSFireSmooth",@"RT minimum smoothing",@30,@0,@95,@"%"]]},
       @{@"title":@"Touch buttons", @"footer":@"Buttons and camera are independent. If a separate camera finger is present it always has priority over button swipes. LT latch applies to the LT HUD slot. Trigger strengths apply to all bindings.",
         @"rows":@[@[@"TouchPadButtonAim",@"Aim by swiping on buttons",@1,@0,@1,@"switch"],@[@"TouchPadToggleADS",@"Toggle LT instead of hold",@0,@0,@1,@"switch"],@[@"TouchPadLTStrength",@"LT trigger strength",@100,@1,@100,@"%"],@[@"TouchPadRTStrength",@"RT trigger strength",@100,@1,@100,@"%"]]}
     ];
 }
 - (NSArray *)movementGroups {
     return @[@{@"title":@"Left stick", @"footer":@"Dead zone ignores small motion. Saturation is the distance needed for full speed; it is always above the dead zone. Curve above 100% favors walking precision.",
-       @"rows":@[@[@"TouchMoveSaturation",@"Saturation",@55,@30,@100,@"%"],@[@"TouchMoveDeadZone",@"Dead zone",@5,@0,@80,@"%"],@[@"TouchMoveCurve",@"Response curve",@100,@25,@300,@"%"],@[@"TouchMoveMin",@"Minimum movement",@0,@0,@50,@"%"],@[@"TouchMoveInvertX",@"Invert movement X",@0,@0,@1,@"switch"],@[@"TouchMoveInvertY",@"Invert movement Y",@0,@0,@1,@"switch"],@[@"TouchPadSprintWindow",@"Double tap L3 window (0 = off)",@100,@0,@500,@" ms"]]}];
+       @"rows":@[@[@"TouchMoveSaturation",@"Saturation",@55,@30,@100,@"%"],@[@"TouchMoveDeadZone",@"Dead zone",@5,@0,@80,@"%"],@[@"TouchMoveCurve",@"Response curve",@100,@25,@300,@"%"],@[@"TouchMoveMin",@"Minimum movement",@0,@0,@50,@"%"],@[@"TouchMoveInvertX",@"Invert movement X",@0,@0,@1,@"switch"],@[@"TouchMoveInvertY",@"Invert movement Y",@0,@0,@1,@"switch"],@[@"TouchPadSprintWindow",@"Double tap L3 window (0 = off)",@100,@0,@500,@" ms"],@[@"TouchFPSMoveFloating",@"Floating movement stick",@0,@0,@1,@"switch"],@[@"TouchFPSMoveAxis",@"Straight movement assist",@0,@0,@100,@"%"],@[@"TouchFPSAutoSprint",@"Sprint at full forward input (L3)",@0,@0,@1,@"switch"],@[@"TouchFPSSprintAt",@"Auto sprint threshold",@95,@60,@100,@"%"]]}];
 }
 - (void)viewDidLoad {
     [super viewDidLoad];
@@ -215,9 +220,112 @@
     self.tableView.estimatedRowHeight=88;
     self.groups=self.movementOnly ? [self movementGroups] : [self aimGroups];
     self.navigationItem.rightBarButtonItem=[[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemDone target:self action:@selector(closeTuning)];
-    self.navigationItem.leftBarButtonItem=[[UIBarButtonItem alloc] initWithTitle:@"Reset" style:UIBarButtonItemStylePlain target:self action:@selector(resetTuning)];
+    self.navigationItem.leftBarButtonItems=@[
+        [[UIBarButtonItem alloc] initWithTitle:@"Profiles" style:UIBarButtonItemStylePlain target:self action:@selector(showFPSProfiles)],
+        [[UIBarButtonItem alloc] initWithTitle:@"Reset" style:UIBarButtonItemStylePlain target:self action:@selector(resetTuning)]
+    ];
 }
-- (void)closeTuning { [self dismissViewControllerAnimated:YES completion:nil]; }
+- (void)closeTuning { [self.streamView refreshTouchConfiguration]; [self dismissViewControllerAnimated:YES completion:nil]; }
+- (NSArray *)allFPSRows {
+    NSMutableArray *rows=[NSMutableArray array];
+    for (NSDictionary *group in [self aimGroups]) [rows addObjectsFromArray:group[@"rows"]];
+    for (NSDictionary *group in [self movementGroups]) [rows addObjectsFromArray:group[@"rows"]];
+    return rows;
+}
+- (void)reloadFPSPage {
+    self.groups=self.movementOnly?[self movementGroups]:[self aimGroups];
+    [self.tableView reloadData]; [self.streamView refreshTouchConfiguration];
+}
+- (NSDictionary *)fpsSnapshot {
+    NSUserDefaults *d=NSUserDefaults.standardUserDefaults;
+    NSMutableDictionary *snapshot=[NSMutableDictionary dictionary];
+    for (NSArray *row in [self allFPSRows]) snapshot[row[0]]=[d objectForKey:row[0]] ?: row[2];
+    return snapshot;
+}
+- (void)applyFPSValues:(NSDictionary *)values replace:(BOOL)replace {
+    NSUserDefaults *d=NSUserDefaults.standardUserDefaults;
+    for (NSArray *row in [self allFPSRows]) {
+        id n=values[row[0]];
+        if ([n isKindOfClass:NSNumber.class] && isfinite([n doubleValue])) {
+            [d setDouble:fmax([row[3] doubleValue],fmin([row[4] doubleValue],[n doubleValue])) forKey:row[0]];
+        } else if (replace) [d removeObjectForKey:row[0]];
+    }
+    double sat=[d objectForKey:@"TouchMoveSaturation"]?[d doubleForKey:@"TouchMoveSaturation"]:55;
+    double dead=[d objectForKey:@"TouchMoveDeadZone"]?[d doubleForKey:@"TouchMoveDeadZone"]:5;
+    if (dead>=sat) [d setDouble:sat-1 forKey:@"TouchMoveDeadZone"];
+    [self reloadFPSPage];
+}
+- (NSDictionary *)stableFPSPreset {
+    return @{@"TouchAimFloating":@0,@"TouchAimH":@28,@"TouchAimV":@20,@"TouchAimSmooth":@25,
+        @"TouchAimCurve":@110,@"TouchAimMax":@100,@"TouchAimMin":@0,@"TouchAimReference":@600,@"TouchAimNoise":@5,@"TouchAimIdleMs":@28,
+        @"TouchAimTurnDose":@85,@"TouchAimTurnThreshold":@420,@"TouchAimADSH":@18,@"TouchAimADSV":@14,@"TouchAimADSSmooth":@35,@"TouchAimADSTurnDose":@0,
+        @"TouchAimFireGain":@85,@"TouchAimRecoilBias":@0,@"TouchFPSFireVertical":@80,@"TouchFPSFireTurn":@10,@"TouchFPSFireSmooth":@40,
+        @"TouchFPSAdaptive":@65,@"TouchFPSAxisLock":@35,@"TouchFPSStopAssist":@80,@"TouchFPSCoalesced":@1,@"TouchFPSCustomCurve":@0,
+        @"TouchPadButtonAim":@1,@"TouchFPSButtonDrag":@5,@"TouchFPSSlide":@0,@"TouchFPSHitbox":@4,
+        @"TouchMoveSaturation":@65,@"TouchMoveDeadZone":@15,@"TouchMoveCurve":@115,@"TouchMoveMin":@0,@"TouchFPSMoveAxis":@35};
+}
+- (void)showFPSProfiles {
+    UIAlertController *a=[UIAlertController alertControllerWithTitle:@"FPS Profiles" message:@"Presets change controller tuning, not your button bindings or layout. Save your setup in a local slot before trying a preset. JSON export/import contains controller tuning only." preferredStyle:UIAlertControllerStyleAlert];
+    [a addAction:[UIAlertAction actionWithTitle:@"Apply FPS Stable (recommended)" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){
+        [self applyFPSValues:[self stableFPSPreset] replace:NO];
+    }]];
+    [a addAction:[UIAlertAction actionWithTitle:@"Apply Fast / responsive" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){
+        NSMutableDictionary *p=[[self stableFPSPreset] mutableCopy];
+        [p addEntriesFromDictionary:@{@"TouchAimH":@40,@"TouchAimV":@28,@"TouchAimSmooth":@10,@"TouchAimTurnDose":@95,@"TouchAimTurnThreshold":@300,@"TouchFPSAdaptive":@30,@"TouchFPSFireSmooth":@25,@"TouchFPSFireTurn":@20,@"TouchFPSFireGain":@100}];
+        [self applyFPSValues:p replace:NO];
+    }]];
+    [a addAction:[UIAlertAction actionWithTitle:@"Apply Smooth / precision" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){
+        NSMutableDictionary *p=[[self stableFPSPreset] mutableCopy];
+        [p addEntriesFromDictionary:@{@"TouchAimH":@22,@"TouchAimV":@16,@"TouchAimSmooth":@40,@"TouchAimTurnDose":@60,@"TouchAimTurnThreshold":@500,@"TouchFPSAdaptive":@85,@"TouchFPSFireSmooth":@50,@"TouchFPSFireTurn":@0,@"TouchFPSFireGain":@75}];
+        [self applyFPSValues:p replace:NO];
+    }]];
+    [a addAction:[UIAlertAction actionWithTitle:@"Local profile slots" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(0.35*NSEC_PER_SEC)),dispatch_get_main_queue(),^{ [self showLocalFPSProfiles]; });
+    }]];
+    [a addAction:[UIAlertAction actionWithTitle:@"Copy tuning JSON" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){
+        NSData *data=[NSJSONSerialization dataWithJSONObject:@{@"version":@1,@"settings":[self fpsSnapshot]} options:NSJSONWritingPrettyPrinted error:nil];
+        if (data) UIPasteboard.generalPasteboard.string=[[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
+    }]];
+    [a addAction:[UIAlertAction actionWithTitle:@"Import tuning JSON from clipboard" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){
+        NSString *raw=UIPasteboard.generalPasteboard.string;
+        NSData *data=[raw dataUsingEncoding:NSUTF8StringEncoding];
+        id obj=(data.length>0 && data.length<65536)?[NSJSONSerialization JSONObjectWithData:data options:0 error:nil]:nil;
+        NSDictionary *settings=[obj isKindOfClass:NSDictionary.class] && [obj[@"version"] isEqual:@1] && [obj[@"settings"] isKindOfClass:NSDictionary.class]?obj[@"settings"]:nil;
+        BOOL valid=NO;
+        for (NSArray *row in [self allFPSRows]) if ([settings[row[0]] isKindOfClass:NSNumber.class]) { valid=YES; break; }
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(0.35*NSEC_PER_SEC)),dispatch_get_main_queue(),^{
+            UIAlertController *confirm=[UIAlertController alertControllerWithTitle:valid?@"Import tuning?":@"Invalid tuning JSON" message:valid?@"Known numeric settings are clamped to supported ranges. Your HUD and bindings stay unchanged.":@"Copy a version 1 controller tuning JSON first." preferredStyle:UIAlertControllerStyleAlert];
+            [confirm addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
+            if (valid) [confirm addAction:[UIAlertAction actionWithTitle:@"Apply" style:UIAlertActionStyleDefault handler:^(UIAlertAction *x){ [self applyFPSValues:settings replace:NO]; }]];
+            [self presentViewController:confirm animated:YES completion:nil];
+        });
+    }]];
+    [a addAction:[UIAlertAction actionWithTitle:@"Close" style:UIAlertActionStyleCancel handler:nil]];
+    [self presentViewController:a animated:YES completion:nil];
+}
+- (void)showLocalFPSProfiles {
+    NSUserDefaults *d=NSUserDefaults.standardUserDefaults;
+    NSArray *hudKeys=@[@"MoonlightTouchHUD1",@"MoonlightTouchPadBindings1"];
+    UIAlertController *a=[UIAlertController alertControllerWithTitle:@"Local controller profiles" message:@"Each slot stores controller tuning, HUD layout and button bindings. Loading replaces those settings. MNK is never changed." preferredStyle:UIAlertControllerStyleAlert];
+    for (NSUInteger i=1;i<=3;i++) {
+        NSString *key=[NSString stringWithFormat:@"TouchFPSProfile%lu",(unsigned long)i];
+        NSDictionary *saved=[d dictionaryForKey:key];
+        [a addAction:[UIAlertAction actionWithTitle:[NSString stringWithFormat:@"Save slot %lu%@",(unsigned long)i,saved?@" (overwrite)":@""] style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){
+            NSMutableDictionary *hud=[NSMutableDictionary dictionary];
+            for (NSString *k in hudKeys) if ([d objectForKey:k]) hud[k]=[d objectForKey:k];
+            [d setObject:@{@"settings":[self fpsSnapshot],@"hud":hud} forKey:key];
+        }]];
+        if (saved) [a addAction:[UIAlertAction actionWithTitle:[NSString stringWithFormat:@"Load slot %lu",(unsigned long)i] style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){
+            for (NSString *k in hudKeys) {
+                id v=saved[@"hud"][k]; if ([v isKindOfClass:NSDictionary.class]) [d setObject:v forKey:k]; else [d removeObjectForKey:k];
+            }
+            [self applyFPSValues:saved[@"settings"] replace:YES];
+        }]];
+    }
+    [a addAction:[UIAlertAction actionWithTitle:@"Close" style:UIAlertActionStyleCancel handler:nil]];
+    [self presentViewController:a animated:YES completion:nil];
+}
+
 - (void)resetTuning {
     UIAlertController *a=[UIAlertController alertControllerWithTitle:@"Reset settings?" message:@"Restore defaults for this page." preferredStyle:UIAlertControllerStyleAlert];
     [a addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
@@ -256,7 +364,7 @@
         @"TouchAimADSSmooth":@"Smoothing while LT is active. Higher is steadier but adds delay. Only affects relative swipe.",
         @"TouchAimADSTurnDose":@"Independent quick-turn dose while LT is active. 0% keeps scoped aiming precise; raise if you also want fast turns while aiming.",
         @"TouchAimFireGain":@"Relative swipe sensitivity while RT is held. 100% changes nothing; 75% is softer; 125% is faster. Other buttons remain usable.",
-        @"TouchAimRecoilBias":@"Manual vertical swipe correction while RT is held. 0 disables it. Positive adds downward motion before axis inversion; negative adds upward motion. Applies only during a moving finger swipe, not while stationary.",
+        @"TouchAimRecoilBias":@"Manual vertical swipe correction while RT is held. 0 disables it. Positive adds downward motion before axis inversion; negative adds upward motion. Only a vertical finger component can activate it; a straight horizontal swipe and stationary finger do not generate vertical correction.",
         @"TouchPadButtonAim":@"On lets you drag a held HUD button to steer if no dedicated camera finger is active. Off restricts aiming to the free camera area. Holding RT never disables other buttons.",
         @"TouchPadToggleADS":@"On makes the LT HUD slot toggle on/off with each press instead of holding. Off uses normal hold-to-aim. Remapped LT actions on other slots still work as hold.",
         @"TouchPadLTStrength":@"Virtual left trigger pressure. 100% is fully pressed. Lower it for games that use analog trigger pressure.",
@@ -267,7 +375,34 @@
         @"TouchMoveMin":@"Minimum movement output once outside the dead zone. Increase only if the game ignores small analog inputs.",
         @"TouchMoveInvertX":@"Reverses left/right movement.",
         @"TouchMoveInvertY":@"Reverses forward/back movement.",
-        @"TouchPadSprintWindow":@"Maximum time between releasing and pressing the left stick to activate L3. 0 disables the shortcut. Larger values make double taps easier but can trigger accidentally."
+        @"TouchPadSprintWindow":@"Maximum time between releasing and pressing the left stick to activate L3. 0 disables the shortcut. Larger values make double taps easier but can trigger accidentally.",
+        @"TouchFPSAdaptive":@"Adds filtering at low finger speeds and reduces it for fast swipes. Start at 65%; reduce if the camera feels delayed.",
+        @"TouchFPSAxisLock":@"Suppresses unwanted motion on the weaker axis during nearly straight swipes. 0% leaves diagonals untouched; higher values make horizontal tracking steadier.",
+        @"TouchFPSStopAssist":@"Helps the camera stop when you slow down or reverse direction. 70% is a balanced value; 100% follows stops immediately.",
+        @"TouchFPSCoalesced":@"Uses real intermediate UIKit touch samples when available. Sends the final stick state once per touch event; does not force the screen or stream to run at 120 Hz.",
+        @"TouchFPSDebug":@"Displays measured sample frequency, current swipe speed, boost, stick output and active gameplay fingers. This is not end-to-end network latency.",
+        @"TouchFPSCustomCurve":@"Enables the three-point gain curves below. Off keeps the ordinary response curve and quick turn.",
+        @"TouchFPSMicro":@"Normal micro-movement sensitivity gain. 80% softens very slow motion; 100% leaves it unchanged.",
+        @"TouchFPSMid":@"Normal medium-speed gain near the quick-turn threshold. 100% leaves the base sensitivity unchanged.",
+        @"TouchFPSFast":@"Normal high-speed gain, before quick-turn blending. 100% is neutral.",
+        @"TouchFPSADSMicro":@"Low-speed gain while LT is held. Lower for fine scoped motion.",
+        @"TouchFPSADSMid":@"Medium-speed gain while LT is held. 100% is neutral.",
+        @"TouchFPSADSFast":@"Fast-swipe gain while LT is held. 100% is neutral.",
+        @"TouchFPSFireMicro":@"Low-speed gain while RT is held, including ADS+RT. Lower values make small corrections less abrupt.",
+        @"TouchFPSFireMid":@"Medium-speed gain while RT is held. Reduce if tracking while firing feels twitchy.",
+        @"TouchFPSFireFast":@"Fast-swipe gain while RT is held. Does not override the RT quick-turn cap.",
+        @"TouchFPSHitbox":@"Extra touch padding on every controller button in screen points. Visible button hits normally win over padded areas. Per-button padding is set in Edit HUD.",
+        @"TouchFPSHaptics":@"Light local feedback on button presses on compatible iPhones. Off avoids extra vibration.",
+        @"TouchFPSSlide":@"Allows a finger to slide between ordinary buttons. Trigger and latched button holds are protected. Off preserves each button until release.",
+        @"TouchFPSButtonDrag":@"Minimum movement per event to take camera ownership from a button. Raise to prevent tiny firing-thumb movement from steering.",
+        @"TouchFPSEdgeGuard":@"Ignore new touches on empty screen edges. Actual HUD button hits are still accepted.",
+        @"TouchFPSFireVertical":@"Additional vertical sensitivity while holding RT. 70% softens up/down swipes; 100% is neutral. It does not counteract in-game recoil automatically.",
+        @"TouchFPSFireTurn":@"Caps quick-turn dose during RT. 0% disables acceleration during firing; 20% allows mild fast turns. Normal quick turn remains unchanged.",
+        @"TouchFPSFireSmooth":@"Minimum smoothing during RT. Higher values steady continuous tracking but may add lag.",
+        @"TouchFPSMoveFloating":@"Allows the movement stick to appear under a finger in the lower left free area. It returns to the saved HUD position on release.",
+        @"TouchFPSMoveAxis":@"Reduces small perpendicular movement on almost straight joystick directions. 0% keeps full analog freedom.",
+        @"TouchFPSAutoSprint":@"Optional L3 hold at full forward stick input. Off uses your usual sprint binding; game support depends on its L3 behavior.",
+        @"TouchFPSSprintAt":@"Forward stick output needed to activate optional sprint. A 10-point hysteresis prevents repeated toggling near the threshold."
     }; });
     return help[key] ?: @"Adjust to your preference.";
 }
@@ -282,7 +417,7 @@
     value=fmax([row[3] doubleValue],fmin([row[4] doubleValue],value));
     UITableViewCell *cell=[[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:nil];
     BOOL isSwitch=[row[5] isEqualToString:@"switch"];
-    cell.textLabel.text=isSwitch?row[1]:[NSString stringWithFormat:@"%@   •   %.0f%@",row[1],value,row[5]];
+    cell.textLabel.text=isSwitch?row[1]:[NSString stringWithFormat:@"%@   •   %g%@",row[1],value,row[5]];
     cell.textLabel.numberOfLines=0;
     cell.detailTextLabel.text=[self explanationForKey:row[0]];
     cell.detailTextLabel.numberOfLines=0;
@@ -304,7 +439,7 @@
     NSUserDefaults *d=NSUserDefaults.standardUserDefaults;
     double value=[d objectForKey:row[0]]?[d doubleForKey:row[0]]:[row[2] doubleValue];
     UIAlertController *a=[UIAlertController alertControllerWithTitle:row[1] message:[NSString stringWithFormat:@"%@\n\nRange: %@ to %@%@. Default: %@%@",[self explanationForKey:row[0]],row[3],row[4],row[5],row[2],row[5]] preferredStyle:UIAlertControllerStyleAlert];
-    [a addTextFieldWithConfigurationHandler:^(UITextField *field){ field.keyboardType=UIKeyboardTypeNumbersAndPunctuation; field.text=[NSString stringWithFormat:@"%.0f",value]; }];
+    [a addTextFieldWithConfigurationHandler:^(UITextField *field){ field.keyboardType=UIKeyboardTypeNumbersAndPunctuation; field.text=[NSString stringWithFormat:@"%g",value]; }];
     [a addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
     [a addAction:[UIAlertAction actionWithTitle:@"Default" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){ [d removeObjectForKey:row[0]]; self.groups=self.movementOnly?[self movementGroups]:[self aimGroups]; [self.tableView reloadData]; }]];
     __weak UIAlertController *weakAlert=a;
@@ -667,6 +802,7 @@
     [_streamView releaseTouchInputs];
     TouchControllerTuningController *editor=[[TouchControllerTuningController alloc] initWithStyle:UITableViewStyleGrouped];
     editor.movementOnly=movementOnly;
+    editor.streamView=_streamView;
     UINavigationController *nav=[[UINavigationController alloc] initWithRootViewController:editor];
     nav.modalPresentationStyle=UIModalPresentationFullScreen;
     [self presentViewController:nav animated:YES completion:nil];

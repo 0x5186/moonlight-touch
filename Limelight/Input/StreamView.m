@@ -38,6 +38,8 @@
 - (BOOL)addPadButtonForKeys:(NSArray<NSString *> *)keys;
 - (BOOL)removePadButton:(NSString *)slot;
 - (void)resetPadBindings;
+- (BOOL)handleTouchMovedEvent:(NSSet *)touches withEvent:(UIEvent *)event;
+- (void)refreshTouchConfiguration;
 @end
 
 static const double X1_MOUSE_SPEED_DIVISOR = 2.5;
@@ -207,6 +209,7 @@ static const double X1_MOUSE_SPEED_DIVISOR = 2.5;
 - (BOOL)isMNKMode { return [onScreenControls isMNKMode]; }
 - (void)setMNKMode:(BOOL)enabled { [onScreenControls setMNKMode:enabled]; }
 - (void)releaseTouchInputs { [onScreenControls releaseTouchInputs]; }
+- (void)refreshTouchConfiguration { [onScreenControls refreshTouchConfiguration]; }
 - (void)beginHUDEditing { [onScreenControls beginHUDEditing]; }
 - (NSArray<NSString *> *)mnkSlots { return [onScreenControls mnkSlots]; }
 - (NSArray<NSString *> *)mnkAvailableKeys { return [onScreenControls mnkAvailableKeys]; }
@@ -594,7 +597,7 @@ static const double X1_MOUSE_SPEED_DIVISOR = 2.5;
     
     hasUserInteracted = YES;
     
-    if (![onScreenControls handleTouchMovedEvent:touches]) {
+    if (![onScreenControls handleTouchMovedEvent:touches withEvent:event]) {
         [touchHandler touchesMoved:touches withEvent:event];
     }
 }

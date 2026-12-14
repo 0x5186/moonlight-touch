@@ -12,15 +12,35 @@
 #import "Controller.h"
 #include "Limelight.h"
 #include <math.h>
+#include <float.h>
 #include <TargetConditionals.h>
 
 #define UPDATE_BUTTON(x, y) (buttonFlags = \
 (y) ? (buttonFlags | (x)) : (buttonFlags & ~(x)))
 
+typedef struct {
+    double h,v,smooth,dose,adsH,adsV,adsSmooth,adsDose,noise,reference,curve,limit,minimum,idle,threshold;
+    double fireGain,fireVertical,fireDose,fireSmooth,bias,adaptive,axisLock,stopAssist,microGain,midGain,fastGain,fireMicroGain,fireMidGain,fireFastGain,adsMicroGain,adsMidGain,adsFastGain;
+    BOOL invertX,invertY,customCurve,coalesced;
+} TouchFPSConfig;
+
+static double TouchClamp(double x,double low,double high) { return fmax(low,fmin(high,x)); }
+static double TouchRamp(double x) { x=TouchClamp(x,0,1); return x*x*(3-2*x); }
+static double TouchCurveGain(double speed,double threshold,double low,double mid,double high) {
+    double t=speed/threshold;
+    if (t<=1) return low+(mid-low)*TouchRamp(t);
+    return mid+(high-mid)*TouchRamp((t-1)/1.5);
+}
+
 @interface OnScreenControls ()
 - (void)updateControls;
 - (void)hudCancel;
 - (void)resetRelativeAim;
+- (void)loadFPSConfig;
+- (void)processAimPoint:(CGPoint)p timestamp:(NSTimeInterval)timestamp;
+- (void)refreshTouchConfiguration;
+- (void)updateInputDebug:(double)speed turn:(double)turn x:(double)x y:(double)y timestamp:(NSTimeInterval)timestamp;
+- (void)resetPadMoveCenter;
 - (void)releaseTouchInputs;
 - (BOOL)isMNKMode;
 - (void)setMNKMode:(BOOL)enabled;
@@ -87,6 +107,17 @@
     NSTimeInterval _aimTimestamp;
     CGPoint _aimFiltered;
     NSUInteger _aimGeneration;
+    TouchFPSConfig _fps;
+    UIEvent *_aimMoveEvent;
+    NSTimeInterval _lastDebugAt, _lastDebugSample;
+    double _debugHz;
+    UILabel *_inputDebug;
+    BOOL _aimWasADS, _aimWasFire, _padAutoSprint;
+    CGPoint _padMoveHome;
+    BOOL _padMoveFloating;
+#if !TARGET_OS_TV
+    UISelectionFeedbackGenerator *_padFeedback;
+#endif
     NSMapTable<UITouch *, NSString *> *_padTouches;
     NSMutableOrderedSet<UITouch *> *_padFreeAimTouches;
     NSMutableDictionary<NSString *, CALayer *> *_padExtraLayers;
@@ -125,6 +156,8 @@
 #if !TARGET_OS_TV
     UISlider *_hudSize;
     UISlider *_hudOpacity;
+    UISlider *_hudHitbox;
+    UISlider *_hudPriority;
 #endif
     NSMutableDictionary *_hudPreviews;
     BOOL _mnkMode;
@@ -195,6 +228,7 @@ static float L3_Y;
     _padFreeAimTouches = [NSMutableOrderedSet orderedSet];
     _padExtraLayers = [NSMutableDictionary dictionary];
     _padLatched = [NSMutableSet set];
+    [self loadFPSConfig];
     _swapABXY = streamConfig.swapABXYButtons;
     
     _iPad = ([UIDevice currentDevice].userInterfaceIdiom == UIUserInterfaceIdiomPad);
@@ -309,6 +343,7 @@ static float L3_Y;
     [_view addSubview:_hudEditor];
     CGSize size = _hudEditor.bounds.size;
     NSDictionary *buttons = [self hudButtons];
+    NSDictionary *saved=[[NSUserDefaults standardUserDefaults] dictionaryForKey:[self hudLayoutKey]];
     for (NSString *key in buttons) {
         CALayer *layer = buttons[key]; if (!layer.superlayer) continue;
         UIButton *b = [UIButton buttonWithType:UIButtonTypeSystem];
@@ -319,19 +354,24 @@ static float L3_Y;
         [b addTarget:self action:@selector(hudSelect:) forControlEvents:UIControlEventTouchUpInside];
         [b addGestureRecognizer:[[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(hudDrag:)]];
         [_hudEditor addSubview:b]; _hudPreviews[key] = b;
-        _hudDraft[key] = [@{@"x":@(b.center.x/size.width),@"y":@(b.center.y/size.height),@"w":@(b.bounds.size.width/size.width),@"h":@(b.bounds.size.height/size.height),@"opacity":@(layer.opacity)} mutableCopy];
+        _hudDraft[key] = [@{@"x":@(b.center.x/size.width),@"y":@(b.center.y/size.height),@"w":@(b.bounds.size.width/size.width),@"h":@(b.bounds.size.height/size.height),@"opacity":@(layer.opacity),@"hitbox":saved[key][@"hitbox"] ?: @0,@"priority":saved[key][@"priority"] ?: @0} mutableCopy];
     }
-    UIView *bar = [[UIView alloc] initWithFrame:CGRectMake(size.width/2-180, 8, 360, 76)]; bar.backgroundColor = UIColor.darkGrayColor; [_hudEditor addSubview:bar];
+    UIView *bar = [[UIView alloc] initWithFrame:CGRectMake(size.width/2-180, 8, 360, 112)]; bar.backgroundColor = UIColor.darkGrayColor; [_hudEditor addSubview:bar];
     NSArray *titles = @[@"Save",@"Cancel",@"Reset"]; NSArray *actions = @[@"hudSave",@"hudCancel",@"hudReset"];
     for (NSInteger i=0;i<3;i++) { UIButton *b=[UIButton buttonWithType:UIButtonTypeSystem]; b.frame=CGRectMake(i*120,0,120,32); [b setTitle:titles[i] forState:UIControlStateNormal]; [b setTitleColor:UIColor.whiteColor forState:UIControlStateNormal]; [b addTarget:self action:NSSelectorFromString(actions[i]) forControlEvents:UIControlEventTouchUpInside]; [bar addSubview:b]; }
     _hudSize=[[UISlider alloc] initWithFrame:CGRectMake(45,35,125,35)]; _hudSize.minimumValue=24; _hudSize.maximumValue=240; _hudSize.accessibilityLabel=@"Size";
     _hudOpacity=[[UISlider alloc] initWithFrame:CGRectMake(225,35,125,35)]; _hudOpacity.minimumValue=0.05; _hudOpacity.maximumValue=1; _hudOpacity.accessibilityLabel=@"Opacity";
-    for (UISlider *slider in @[_hudSize,_hudOpacity]) { [bar addSubview:slider]; [slider addTarget:self action:@selector(hudAdjust:) forControlEvents:UIControlEventValueChanged]; slider.enabled=NO; }
-    for (NSInteger i=0;i<2;i++) { UILabel *label=[[UILabel alloc] initWithFrame:CGRectMake(i*180+4,35,43,35)]; label.text=i?@"Alpha":@"Size"; label.font=[UIFont systemFontOfSize:11]; label.textColor=UIColor.whiteColor; [bar addSubview:label]; }
+    _hudHitbox=[[UISlider alloc] initWithFrame:CGRectMake(45,71,125,35)]; _hudHitbox.minimumValue=0; _hudHitbox.maximumValue=32; _hudHitbox.accessibilityLabel=@"Hitbox padding";
+    _hudPriority=[[UISlider alloc] initWithFrame:CGRectMake(225,71,125,35)]; _hudPriority.minimumValue=0; _hudPriority.maximumValue=10; _hudPriority.accessibilityLabel=@"Touch priority";
+    for (UISlider *slider in @[_hudSize,_hudOpacity,_hudHitbox,_hudPriority]) { [bar addSubview:slider]; [slider addTarget:self action:@selector(hudAdjust:) forControlEvents:UIControlEventValueChanged]; slider.enabled=NO; }
+    NSArray *labels=@[@"Size",@"Alpha",@"Hitbox",@"Priority"];
+    for (NSInteger i=0;i<4;i++) { UILabel *label=[[UILabel alloc] initWithFrame:CGRectMake((i%2)*180+4,35+(i/2)*36,43,35)]; label.text=labels[i]; label.font=[UIFont systemFontOfSize:10]; label.textColor=UIColor.whiteColor; [bar addSubview:label]; }
 }
 - (void)hudSelect:(UIButton *)b {
     _hudSelected=b.accessibilityIdentifier; _hudSize.enabled=YES; _hudOpacity.enabled=YES;
     _hudSize.value=b.bounds.size.width; _hudOpacity.value=[_hudDraft[_hudSelected][@"opacity"] floatValue];
+    _hudHitbox.enabled=_hudPriority.enabled=!_mnkMode && ![_hudSelected isEqualToString:@"LS"];
+    _hudHitbox.value=[_hudDraft[_hudSelected][@"hitbox"] floatValue]; _hudPriority.value=[_hudDraft[_hudSelected][@"priority"] floatValue];
     for (UIButton *preview in _hudPreviews.allValues) preview.layer.borderColor=(preview==b?UIColor.cyanColor:UIColor.whiteColor).CGColor;
 }
 - (void)hudRecord:(UIButton *)b {
@@ -346,9 +386,11 @@ static float L3_Y;
 - (void)hudAdjust:(UISlider *)slider {
     UIButton *b=_hudPreviews[_hudSelected]; if (!b) return;
     if (slider==_hudSize) { CGFloat ratio=b.bounds.size.height/MAX(1,b.bounds.size.width); b.bounds=CGRectMake(0,0,slider.value,slider.value*ratio); [self hudRecord:b]; }
+    else if (slider==_hudHitbox) { _hudDraft[_hudSelected][@"hitbox"]=@(roundf(slider.value)); }
+    else if (slider==_hudPriority) { _hudDraft[_hudSelected][@"priority"]=@(roundf(slider.value)); }
     else { _hudDraft[_hudSelected][@"opacity"]=@(slider.value); b.backgroundColor=[UIColor colorWithWhite:0.3 alpha:MAX(0.2,slider.value)]; }
 }
-- (void)hudCancel { [_hudEditor removeFromSuperview]; _hudEditor=nil; _hudDraft=nil; _hudPreviews=nil; _hudSelected=nil; }
+- (void)hudCancel { [_hudEditor removeFromSuperview]; _hudEditor=nil; _hudDraft=nil; _hudPreviews=nil; _hudSelected=nil; _hudSize=nil; _hudOpacity=nil; _hudHitbox=nil; _hudPriority=nil; }
 - (void)hudSave { [[NSUserDefaults standardUserDefaults] setObject:_hudDraft forKey:[self hudLayoutKey]]; [self hudCancel]; [self updateControls]; }
 - (void)hudReset { [[NSUserDefaults standardUserDefaults] removeObjectForKey:[self hudLayoutKey]]; [self hudCancel]; [self updateControls]; [self beginHUDEditing]; }
 #else
@@ -431,6 +473,8 @@ static float L3_Y;
     [self syncMNKExtraLayers];
     [self syncPadExtraLayers];
     [self applyHUDLayout];
+    _padMoveHome=_leftStickBackground.position;
+    if (_mnkMode || _level!=OnScreenControlsLevelFull) { [_inputDebug removeFromSuperview]; _inputDebug=nil; }
     if (_mnkMode && _level == OnScreenControlsLevelFull) [self drawMNKLabels];
     else if (_level == OnScreenControlsLevelFull) [self drawPadLabels];
 }
@@ -748,6 +792,68 @@ static double TouchSetting(NSString *key, double fallback, double minimum, doubl
     return isfinite(v) ? fmax(minimum, fmin(maximum, v)) : fallback;
 }
 
+- (void)loadFPSConfig {
+    TouchFPSConfig c={0};
+    c.h=TouchSetting(@"TouchAimH",60,0,250); c.v=TouchSetting(@"TouchAimV",40,0,250);
+    c.smooth=TouchSetting(@"TouchAimSmooth",15,0,95); c.dose=TouchSetting(@"TouchAimTurnDose",70,0,100)/100;
+    double ads=TouchSetting(@"TouchAimADS",30,0,100)/100;
+    c.adsH=TouchSetting(@"TouchAimADSH",c.h*ads,0,250); c.adsV=TouchSetting(@"TouchAimADSV",c.v*ads,0,250);
+    c.adsSmooth=TouchSetting(@"TouchAimADSSmooth",c.smooth,0,95); c.adsDose=TouchSetting(@"TouchAimADSTurnDose",0,0,100)/100;
+    c.noise=TouchSetting(@"TouchAimNoise",0,0,100); c.reference=TouchSetting(@"TouchAimReference",600,100,2000);
+    c.curve=TouchSetting(@"TouchAimCurve",100,25,300)/100; c.limit=TouchSetting(@"TouchAimMax",100,1,100)/100;
+    c.minimum=fmin(c.limit,TouchSetting(@"TouchAimMin",0,0,40)/100); c.idle=TouchSetting(@"TouchAimIdleMs",35,16,100)/1000;
+    c.threshold=TouchSetting(@"TouchAimTurnThreshold",350,50,1500);
+    c.fireGain=TouchSetting(@"TouchAimFireGain",100,0,250)/100;
+    c.fireVertical=TouchSetting(@"TouchFPSFireVertical",100,0,200)/100;
+    c.fireDose=TouchSetting(@"TouchFPSFireTurn",20,0,100)/100;
+    c.fireSmooth=TouchSetting(@"TouchFPSFireSmooth",30,0,95);
+    c.bias=TouchSetting(@"TouchAimRecoilBias",0,-50,50)/100;
+    c.adaptive=TouchSetting(@"TouchFPSAdaptive",65,0,100)/100;
+    c.axisLock=TouchSetting(@"TouchFPSAxisLock",30,0,100)/100;
+    c.stopAssist=TouchSetting(@"TouchFPSStopAssist",70,0,100)/100;
+    c.microGain=TouchSetting(@"TouchFPSMicro",80,0,200)/100; c.midGain=TouchSetting(@"TouchFPSMid",100,0,200)/100; c.fastGain=TouchSetting(@"TouchFPSFast",100,0,200)/100;
+    c.adsMicroGain=TouchSetting(@"TouchFPSADSMicro",80,0,200)/100; c.adsMidGain=TouchSetting(@"TouchFPSADSMid",100,0,200)/100; c.adsFastGain=TouchSetting(@"TouchFPSADSFast",100,0,200)/100;
+    c.fireMicroGain=TouchSetting(@"TouchFPSFireMicro",75,0,200)/100; c.fireMidGain=TouchSetting(@"TouchFPSFireMid",90,0,200)/100; c.fireFastGain=TouchSetting(@"TouchFPSFireFast",100,0,200)/100;
+    c.invertX=TouchSetting(@"TouchAimInvertX",0,0,1)>0; c.invertY=TouchSetting(@"TouchAimInvertY",0,0,1)>0;
+    c.customCurve=TouchSetting(@"TouchFPSCustomCurve",0,0,1)>0; c.coalesced=TouchSetting(@"TouchFPSCoalesced",1,0,1)>0;
+    _fps=c;
+}
+- (void)refreshTouchConfiguration {
+    [self releaseTouchInputs];
+    [self loadFPSConfig];
+    if (_visible) [self updateControls];
+    if (!TouchSetting(@"TouchFPSDebug",0,0,1)) { [_inputDebug removeFromSuperview]; _inputDebug=nil; }
+}
+- (void)resetPadMoveCenter {
+    if (_padMoveFloating) {
+        [CATransaction begin]; [CATransaction setDisableActions:YES];
+        _leftStickBackground.position=_padMoveHome; _leftStick.position=_padMoveHome;
+        [CATransaction commit];
+    }
+    _padMoveFloating=NO;
+}
+- (void)updateInputDebug:(double)speed turn:(double)turn x:(double)x y:(double)y timestamp:(NSTimeInterval)timestamp {
+    if (_level!=OnScreenControlsLevelFull || _mnkMode) return;
+    if (_lastDebugSample>0 && timestamp>_lastDebugSample) {
+        double hz=1/(timestamp-_lastDebugSample);
+        if (hz<1000) _debugHz=_debugHz>0?0.8*_debugHz+0.2*hz:hz;
+    }
+    _lastDebugSample=timestamp;
+    if (timestamp-_lastDebugAt<0.125) return;
+    _lastDebugAt=timestamp;
+    if (!TouchSetting(@"TouchFPSDebug",0,0,1)) { [_inputDebug removeFromSuperview]; _inputDebug=nil; return; }
+    if (!_inputDebug) {
+        _inputDebug=[[UILabel alloc] initWithFrame:CGRectMake(0,0,248,72)];
+        _inputDebug.center=CGPointMake(CGRectGetMidX(_view.bounds),52);
+        _inputDebug.backgroundColor=[UIColor colorWithWhite:0 alpha:0.65]; _inputDebug.textColor=UIColor.whiteColor;
+        _inputDebug.font=[UIFont monospacedDigitSystemFontOfSize:11 weight:UIFontWeightRegular];
+        _inputDebug.numberOfLines=4; _inputDebug.textAlignment=NSTextAlignmentCenter; _inputDebug.userInteractionEnabled=NO;
+        [_view addSubview:_inputDebug];
+    }
+    NSUInteger count=_padTouches.count+_padFreeAimTouches.count+(_lsTouch?1:0);
+    _inputDebug.text=[NSString stringWithFormat:@"Samples ~%.0f Hz | %lu fingers\nSwipe %.0f pt/s | boost %.0f%%\nRight stick X %+.2f  Y %+.2f\n%@%@",_debugHz,(unsigned long)count,speed,turn*100,x,-y,_padADS?@"ADS ":@"",_padFire?@"RT":@""];
+}
+
 - (NSArray<NSString *> *)padAvailableKeys {
     return @[@"A",@"B",@"X",@"Y",@"LB",@"RB",@"LT",@"RT",@"L3",@"R3",@"Up",@"Down",@"Left",@"Right",@"Start",@"Select"];
 }
@@ -867,13 +973,22 @@ static double TouchSetting(NSString *key, double fallback, double minimum, doubl
 - (NSString *)padSlotAtPoint:(CGPoint)p dpadOnly:(BOOL)dpadOnly {
     NSDictionary *buttons=[self hudButtons];
     NSArray *slots=[self padSlots];
-    // Extra buttons are drawn above the base HUD.
+    NSDictionary *layout=[NSUserDefaults.standardUserDefaults dictionaryForKey:[self hudLayoutKey]];
+    CGFloat global=TouchSetting(@"TouchFPSHitbox",4,0,24);
+    NSString *best=nil; double bestScore=-DBL_MAX;
     for (NSString *slot in [slots reverseObjectEnumerator]) {
         if (dpadOnly && ![self padIsDpad:slot]) continue;
-        CALayer *layer=buttons[slot];
-        if (layer.superlayer && CGRectContainsPoint(layer.frame,p)) return slot;
+        CALayer *layer=buttons[slot]; if (!layer.superlayer) continue;
+        CGFloat pad=global+TouchClamp([layout[slot][@"hitbox"] doubleValue],0,32);
+        if (!CGRectContainsPoint(CGRectInset(layer.frame,-pad,-pad),p)) continue;
+        // Exact visible hits outrank padded edges unless the user explicitly
+        // changes priority. Nearest center breaks ties; extras retain order.
+        double priority=TouchClamp([layout[slot][@"priority"] doubleValue],0,10);
+        double distance=hypot(p.x-layer.position.x,p.y-layer.position.y);
+        double score=priority*10000+(CGRectContainsPoint(layer.frame,p)?1000:0)-distance;
+        if (score>bestScore) { best=slot; bestScore=score; }
     }
-    return nil;
+    return best;
 }
 - (BOOL)padSlotLatches:(NSString *)slot {
     return [slot isEqualToString:@"LT"] && [NSUserDefaults.standardUserDefaults boolForKey:@"TouchPadToggleADS"];
@@ -885,7 +1000,7 @@ static double TouchSetting(NSString *key, double fallback, double minimum, doubl
         @"Start":@(PLAY_FLAG),@"Select":@(BACK_FLAG)};
     NSMutableSet *slots=[_padLatched mutableCopy];
     for (NSString *slot in _padTouches.objectEnumerator) if (![self padSlotLatches:slot]) [slots addObject:slot];
-    int next=_padStickClick ? LS_CLK_FLAG : 0;
+    int next=(_padStickClick || _padAutoSprint) ? LS_CLK_FLAG : 0;
     BOOL ads=NO, fire=NO;
     for (NSString *slot in slots) for (NSString *key in [self padBindingKeysForSlot:slot]) {
         next |= [flags[key] intValue];
@@ -1271,7 +1386,8 @@ static double TouchSetting(NSString *key, double fallback, double minimum, doubl
     } else if (_level == OnScreenControlsLevelFull) {
         [_padTouches removeAllObjects]; [_padFreeAimTouches removeAllObjects];
         [_padLatched removeAllObjects]; [_deadTouches removeAllObjects];
-        _padStickClick=NO; _lsTouch=nil; _rsTouch=nil;
+        _padStickClick=NO; _padAutoSprint=NO; _lsTouch=nil; _rsTouch=nil;
+        [self resetPadMoveCenter];
         [self resetRelativeAim];
         [self refreshPadButtons];
         [_controllerSupport updateLeftStick:_controller x:0 y:0];
@@ -1304,72 +1420,94 @@ static double TouchSetting(NSString *key, double fallback, double minimum, doubl
     _aimGeneration++;
     _aimFiltered = CGPointZero;
     _aimTimestamp = 0;
+    _lastDebugSample=0; _debugHz=0;
 }
 
 - (void)startRelativeAim:(UITouch *)touch {
     [self resetRelativeAim];
+    [self loadFPSConfig];
     _aimPrevious = [touch locationInView:_view];
     _aimTimestamp = touch.timestamp;
 }
 
-- (void)updateRelativeAim:(UITouch *)touch {
-    CGPoint p=[touch locationInView:_view];
-    double dt=fmax(0.004,fmin(0.20,touch.timestamp-_aimTimestamp));
+- (void)processAimPoint:(CGPoint)p timestamp:(NSTimeInterval)timestamp {
+    double elapsed=timestamp-_aimTimestamp;
+    if (elapsed<=0 || !isfinite(elapsed)) return; // discard duplicate/coalesced stale samples
+    double dt=TouchClamp(elapsed,0.001,0.25);
     double dx=(p.x-_aimPrevious.x)/dt, dy=(p.y-_aimPrevious.y)/dt;
-    _aimPrevious=p; _aimTimestamp=touch.timestamp;
-    double h=TouchSetting(@"TouchAimH",60,0,250), v=TouchSetting(@"TouchAimV",40,0,250);
-    double ads=TouchSetting(@"TouchAimADS",30,0,100);
-    double smooth=TouchSetting(@"TouchAimSmooth",15,0,95);
-    // Dose is a blend toward a fast-turn stick output, not a multiplier of base sensitivity.
-    double dose=TouchSetting(@"TouchAimTurnDose",70,0,100)/100;
-    BOOL aiming=_padADS || _l2Touch != nil, firing=_padFire || _r2Touch != nil;
-    if (aiming) {
-        h=TouchSetting(@"TouchAimADSH",h*ads/100,0,250);
-        v=TouchSetting(@"TouchAimADSV",v*ads/100,0,250);
-        smooth=TouchSetting(@"TouchAimADSSmooth",smooth,0,95);
-        dose=TouchSetting(@"TouchAimADSTurnDose",0,0,100)/100;
+    _aimPrevious=p; _aimTimestamp=timestamp;
+    if (!isfinite(dx) || !isfinite(dy)) return;
+    TouchFPSConfig c=_fps;
+    BOOL ads=_padADS || _l2Touch!=nil, fire=_padFire || _r2Touch!=nil;
+    double h=ads?c.adsH:c.h, v=ads?c.adsV:c.v, smooth=ads?c.adsSmooth:c.smooth, dose=ads?c.adsDose:c.dose;
+    if (fire) { dose=fmin(dose,c.fireDose); smooth=fmax(smooth,c.fireSmooth); }
+    double speed=hypot(dx,dy);
+    if (speed<=c.noise || speed<0.01) { dx=dy=0; speed=0; }
+    else if (c.noise>0) { double f=(speed-c.noise)/speed; dx*=f; dy*=f; speed-=c.noise; }
+    // Reduce only the weaker axis on nearly straight swipes. Diagonal
+    // motion remains available and an axis is never moved by itself.
+    double ax=fabs(dx), ay=fabs(dy), major=fmax(ax,ay);
+    if (major>0) {
+        double minor=fmin(ax,ay);
+        double lock=c.axisLock*(1-TouchRamp(minor/major/0.55));
+        if (ax>ay) dy*=1-lock; else if (ay>ax) dx*=1-lock;
     }
-    double speed=hypot(dx,dy), noise=TouchSetting(@"TouchAimNoise",0,0,100);
-    if (speed<=noise) { dx=dy=0; speed=0; }
-    else if (noise>0) { double factor=(speed-noise)/speed; dx*=factor; dy*=factor; speed-=noise; }
-    double onset=TouchSetting(@"TouchAimTurnThreshold",350,50,1500);
-    // Keep a fixed smooth transition width proportional to the threshold.
-    double full=onset*2.5;
-    double t=fmax(0,fmin(1,(speed-onset)/(full-onset)));
-    double turnMix=dose*t*t*(3-2*t);
-    double reference=TouchSetting(@"TouchAimReference",600,100,2000);
-    double x=dx*h/(100*reference), y=dy*v/(100*reference);
-    double curve=TouchSetting(@"TouchAimCurve",100,25,300)/100;
-    double limit=TouchSetting(@"TouchAimMax",100,1,100)/100;
+    double mix=dose*TouchRamp((speed-c.threshold)/(1.5*c.threshold));
+    double gain=1;
+    if (c.customCurve) {
+        gain=fire?TouchCurveGain(speed,c.threshold,c.fireMicroGain,c.fireMidGain,c.fireFastGain):
+             ads?TouchCurveGain(speed,c.threshold,c.adsMicroGain,c.adsMidGain,c.adsFastGain):
+                 TouchCurveGain(speed,c.threshold,c.microGain,c.midGain,c.fastGain);
+    }
+    double x=dx*h*gain/(100*c.reference), y=dy*v*gain/(100*c.reference);
     double magnitude=hypot(x,y);
     if (magnitude>0) {
-        double base=fmin(limit,pow(fmin(1,magnitude),curve));
-        // Preserve the base axis ratio and disabled axes. Only quick swipes
-        // blend toward the allowed maximum; slow swipes are unchanged.
-        double shaped=base+(limit-base)*turnMix;
+        double base=fmin(c.limit,pow(fmin(1,magnitude),c.curve));
+        double shaped=base+(c.limit-base)*mix;
         x*=shaped/magnitude; y*=shaped/magnitude;
     }
-    if (firing && speed>0) {
-        double gain=TouchSetting(@"TouchAimFireGain",100,0,250)/100;
-        x*=gain; y*=gain;
-        // Optional manual swipe bias for Unity recoil tuning. No movement while idle.
-        y+=TouchSetting(@"TouchAimRecoilBias",0,-50,50)/100*fmin(1,speed/reference);
+    if (fire) {
+        x*=c.fireGain; y*=c.fireGain*c.fireVertical;
+        // Manual-only correction: a straight horizontal swipe cannot create
+        // vertical drift, and a stationary finger never generates movement.
+        if (speed>0 && fabs(dy)>0) y+=c.bias*TouchClamp(fabs(dy)/c.reference,0,1);
     }
-    if ([NSUserDefaults.standardUserDefaults boolForKey:@"TouchAimInvertX"]) x=-x;
-    if ([NSUserDefaults.standardUserDefaults boolForKey:@"TouchAimInvertY"]) y=-y;
-    double alpha=smooth<=0?1:1-pow(smooth/100,dt*60);
-    // Quick turns must not be swallowed by a high precision smoothing setting.
-    alpha+=(1-alpha)*turnMix;
-    x=_aimFiltered.x+(x-_aimFiltered.x)*alpha;
-    y=_aimFiltered.y+(y-_aimFiltered.y)*alpha;
+    if (c.invertX) x=-x; if (c.invertY) y=-y;
+    if (ads!=_aimWasADS || fire!=_aimWasFire) {
+        _aimFiltered=CGPointZero; _aimWasADS=ads; _aimWasFire=fire;
+    }
+    double adaptive=TouchRamp(speed/c.threshold);
+    double retention=TouchClamp(smooth/100+c.adaptive*0.42*(1-adaptive)-c.adaptive*0.5*adaptive,0,0.95);
+    double alpha=retention>0?1-pow(retention,dt*60):1;
+    alpha+=(1-alpha)*mix;
+    double previous=hypot(_aimFiltered.x,_aimFiltered.y), target=hypot(x,y);
+    BOOL reversed=(x*_aimFiltered.x+y*_aimFiltered.y)<0;
+    if (target<previous || reversed) alpha+=(1-alpha)*c.stopAssist;
+    if (speed==0) { x=y=0; _aimFiltered=CGPointZero; }
+    else {
+        x=_aimFiltered.x+(x-_aimFiltered.x)*alpha;
+        y=_aimFiltered.y+(y-_aimFiltered.y)*alpha;
+    }
     magnitude=hypot(x,y);
-    if (magnitude>limit) { x*=limit/magnitude; y*=limit/magnitude; magnitude=limit; }
+    if (magnitude>c.limit) { x*=c.limit/magnitude; y*=c.limit/magnitude; magnitude=c.limit; }
     _aimFiltered=CGPointMake(x,y);
-    double minimum=fmin(limit,TouchSetting(@"TouchAimMin",0,0,40)/100);
-    if (magnitude>0 && magnitude<minimum) { x*=minimum/magnitude; y*=minimum/magnitude; }
+    if (magnitude>0 && magnitude<c.minimum) { x*=c.minimum/magnitude; y*=c.minimum/magnitude; }
     [_controllerSupport updateRightStick:_controller x:(short)lround(32766*x) y:(short)lround(-32766*y)];
+    [self updateInputDebug:speed turn:mix x:x y:y timestamp:timestamp];
+}
+- (void)updateRelativeAim:(UITouch *)touch {
+#if !TARGET_OS_TV
+    if (_fps.coalesced && _aimMoveEvent) {
+        // UIKit supplies real historical samples, not predicted positions.
+        // Process all in timestamp order, then send only the final state.
+        for (UITouch *sample in [_aimMoveEvent coalescedTouchesForTouch:touch]) {
+            [self processAimPoint:[sample locationInView:_view] timestamp:sample.timestamp];
+        }
+    }
+#endif
+    [self processAimPoint:[touch locationInView:_view] timestamp:touch.timestamp];
     NSUInteger generation=++_aimGeneration;
-    double idle=TouchSetting(@"TouchAimIdleMs",35,16,100)/1000;
+    double idle=_fps.idle;
     __weak OnScreenControls *weakSelf=self;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(idle*NSEC_PER_SEC)),dispatch_get_main_queue(), ^{
         OnScreenControls *strongSelf=weakSelf;
@@ -1377,13 +1515,21 @@ static double TouchSetting(NSString *key, double fallback, double minimum, doubl
         strongSelf->_aimFiltered=CGPointZero;
         [strongSelf->_controllerSupport updateRightStick:strongSelf->_controller x:0 y:0];
         [strongSelf->_controllerSupport updateFinished:strongSelf->_controller];
+        [strongSelf updateInputDebug:0 turn:0 x:0 y:0 timestamp:strongSelf->_aimTimestamp+idle];
     });
 }
 
+- (BOOL)handleTouchMovedEvent:(NSSet *)touches withEvent:(UIEvent *)event {
+    _aimMoveEvent=event;
+    BOOL handled=[self handleTouchMovedEvent:touches];
+    _aimMoveEvent=nil;
+    return handled;
+}
 
 - (void)padClaimAim:(UITouch *)touch origin:(CGPoint)origin previousSample:(BOOL)previousSample {
     _rsTouch=touch; _rsAnchor=origin;
     [self resetRelativeAim];
+    [self loadFPSConfig];
     _aimPrevious=origin;
     _aimTimestamp=touch ? touch.timestamp-(previousSample?1.0/60.0:0) : 0;
     [_controllerSupport updateRightStick:_controller x:0 y:0];
@@ -1391,18 +1537,36 @@ static double TouchSetting(NSString *key, double fallback, double minimum, doubl
 - (BOOL)padFullTouchDown:(NSSet *)touches {
     // All touchscreen fingers stay in the controller path. Buttons never
     // own the camera unless a swipe actually begins on one.
+    if (!_padTouches.count && !_padFreeAimTouches.count && !_lsTouch) [self loadFPSConfig];
     for (UITouch *touch in touches) {
         if ([_padTouches objectForKey:touch] || touch==_lsTouch || [_padFreeAimTouches containsObject:touch]) continue;
         CGPoint p=[touch locationInView:_view];
         NSString *slot=[self padSlotAtPoint:p dpadOnly:NO];
+        CGFloat edge=TouchSetting(@"TouchFPSEdgeGuard",0,0,24);
+        if (!slot && edge>0 && (p.x<edge || p.x>CGRectGetWidth(_view.bounds)-edge || p.y<edge || p.y>CGRectGetHeight(_view.bounds)-edge)) { [_deadTouches addObject:touch]; continue; }
         if (slot) {
             [_padTouches setObject:slot forKey:touch];
+#if !TARGET_OS_TV
+            if (TouchSetting(@"TouchFPSHaptics",0,0,1)>0) {
+                if (@available(iOS 10.0,*)) {
+                    if (!_padFeedback) _padFeedback=[[UISelectionFeedbackGenerator alloc] init];
+                    [_padFeedback selectionChanged]; [_padFeedback prepare];
+                }
+            }
+#endif
             if ([self padSlotLatches:slot]) {
                 if ([_padLatched containsObject:slot]) [_padLatched removeObject:slot];
                 else [_padLatched addObject:slot];
             }
-        } else if (!_lsTouch && _leftStickBackground.superlayer && CGRectContainsPoint(_leftStickBackground.frame,p)) {
+        } else if (!_lsTouch && _leftStickBackground.superlayer &&
+                   (CGRectContainsPoint(_leftStickBackground.frame,p) || (TouchSetting(@"TouchFPSMoveFloating",0,0,1)>0 && p.x<CGRectGetMidX(_view.bounds) && p.y>CGRectGetMidY(_view.bounds)))) {
             _lsTouch=touch;
+            if (TouchSetting(@"TouchFPSMoveFloating",0,0,1)>0) {
+                _padMoveHome=_leftStickBackground.position; _padMoveFloating=YES;
+                [CATransaction begin]; [CATransaction setDisableActions:YES];
+                _leftStickBackground.position=p; _leftStick.position=p;
+                [CATransaction commit];
+            }
             if (l3TouchStart && -[l3TouchStart timeIntervalSinceNow]*1000 < TouchSetting(@"TouchPadSprintWindow",100,0,500)) _padStickClick=YES;
         } else if (_rightStick.superlayer && p.x>=CGRectGetMidX(_view.bounds)) {
             [_padFreeAimTouches addObject:touch];
@@ -1426,7 +1590,8 @@ static double TouchSetting(NSString *key, double fallback, double minimum, doubl
         [_padTouches removeObjectForKey:touch];
         [_padFreeAimTouches removeObject:touch]; [_deadTouches removeObject:touch];
         if (touch==_lsTouch) {
-            _lsTouch=nil; _padStickClick=NO; l3TouchStart=[NSDate date];
+            _lsTouch=nil; _padStickClick=NO; _padAutoSprint=NO; l3TouchStart=[NSDate date];
+            [self resetPadMoveCenter];
             [CATransaction begin]; [CATransaction setDisableActions:YES];
             _leftStick.position=_leftStickBackground.position; [CATransaction commit];
             [_controllerSupport updateLeftStick:_controller x:0 y:0];
@@ -1459,7 +1624,7 @@ static double TouchSetting(NSString *key, double fallback, double minimum, doubl
                 ownerMoving=hypot(p.x-prev.x,p.y-prev.y)>0.5;
             }
             if (!ownerMoving) {
-                double best=1.5;
+                double best=TouchSetting(@"TouchFPSButtonDrag",5,0.5,30);
                 for (UITouch *touch in touches) {
                     NSString *slot=[_padTouches objectForKey:touch];
                     if (!slot || [self padIsDpad:slot] || touch==_rsTouch) continue;
@@ -1489,9 +1654,14 @@ static double TouchSetting(NSString *key, double fallback, double minimum, doubl
         NSString *padSlot=[_padTouches objectForKey:touch];
         if (padSlot) {
             buttonTouch=YES;
-            if ([self padIsDpad:padSlot]) {
-                NSString *next=[self padSlotAtPoint:touchLocation dpadOnly:YES];
-                if (next && ![next isEqualToString:padSlot]) {
+            BOOL dpad=[self padIsDpad:padSlot];
+            BOOL slide=TouchSetting(@"TouchFPSSlide",0,0,1)>0;
+            // Do not steal LT/RT or the camera finger. The D-pad retains its
+            // original sliding behavior; other slots slide only if enabled.
+            NSArray *heldKeys=[self padBindingKeysForSlot:padSlot];
+            if (dpad || (slide && touch!=_rsTouch && ![self padSlotLatches:padSlot] && ![heldKeys containsObject:@"LT"] && ![heldKeys containsObject:@"RT"])) {
+                NSString *next=[self padSlotAtPoint:touchLocation dpadOnly:dpad];
+                if (next && ![next isEqualToString:padSlot] && ![self padSlotLatches:next]) {
                     [_padTouches setObject:next forKey:touch]; [self refreshPadButtons]; updated=YES;
                 }
             }
@@ -1502,12 +1672,13 @@ static double TouchSetting(NSString *key, double fallback, double minimum, doubl
             if (yLoc > lsMaxY) yLoc = lsMaxY;
             if (yLoc < lsMinY) yLoc = lsMinY;
             
-            [CATransaction begin]; [CATransaction setDisableActions:YES];
-            _leftStick.position = CGPointMake(xLoc,yLoc);
-            [CATransaction commit];
-            
             float xStickVal = (xLoc - lsCenter.x) / rx;
             float yStickVal = (yLoc - lsCenter.y) / ry;
+            float visual=hypotf(xStickVal,yStickVal);
+            if (visual>1) { xStickVal/=visual; yStickVal/=visual; }
+            [CATransaction begin]; [CATransaction setDisableActions:YES];
+            _leftStick.position = CGPointMake(lsCenter.x+xStickVal*rx,lsCenter.y+yStickVal*ry);
+            [CATransaction commit];
             
             // Movement settings are independent of the visual HUD size.
             NSUserDefaults *movement = NSUserDefaults.standardUserDefaults;
@@ -1526,6 +1697,18 @@ static double TouchSetting(NSString *key, double fallback, double minimum, doubl
                 yStickVal *= output / magnitude;
             }
             
+            if (_level==OnScreenControlsLevelFull) {
+                double assist=TouchSetting(@"TouchFPSMoveAxis",0,0,100)/100;
+                double ax=fabs(xStickVal), ay=fabs(yStickVal), major=fmax(ax,ay);
+                if (major>0) {
+                    double lock=assist*(1-TouchRamp(fmin(ax,ay)/major/0.55));
+                    if (ax>ay) yStickVal*=1-lock; else xStickVal*=1-lock;
+                }
+                BOOL sprintEnabled=TouchSetting(@"TouchFPSAutoSprint",0,0,1)>0;
+                double threshold=TouchSetting(@"TouchFPSSprintAt",95,60,100)/100;
+                BOOL sprint=sprintEnabled && -yStickVal>=(_padAutoSprint?threshold-0.1:threshold);
+                if (sprint!=_padAutoSprint) { _padAutoSprint=sprint; [self refreshPadButtons]; }
+            }
             if (TouchSetting(@"TouchMoveInvertX",0,0,1)>0) xStickVal=-xStickVal;
             if (TouchSetting(@"TouchMoveInvertY",0,0,1)>0) yStickVal=-yStickVal;
             [_controllerSupport updateLeftStick:_controller x:0x7FFE * xStickVal y:0x7FFE * -yStickVal];
