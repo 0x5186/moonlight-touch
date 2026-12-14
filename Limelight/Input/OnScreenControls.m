@@ -13,6 +13,7 @@
 #include "Limelight.h"
 #include <math.h>
 #include <float.h>
+#import <QuartzCore/QuartzCore.h>
 #include <TargetConditionals.h>
 
 #define UPDATE_BUTTON(x, y) (buttonFlags = \
@@ -23,6 +24,10 @@ typedef struct {
     double fireGain,fireVertical,fireDose,fireSmooth,bias,adaptive,axisLock,stopAssist,microGain,midGain,fastGain,fireMicroGain,fireMidGain,fireFastGain,adsMicroGain,adsMidGain,adsFastGain;
     BOOL invertX,invertY,customCurve,coalesced;
 } TouchFPSConfig;
+
+// A short history of real touch displacements. No predicted positions or target data.
+#define TOUCH_AIM_HISTORY 12
+typedef struct { CGPoint delta; double duration; } TouchAimSample;
 
 static double TouchClamp(double x,double low,double high) { return fmax(low,fmin(high,x)); }
 static double TouchRamp(double x) { x=TouchClamp(x,0,1); return x*x*(3-2*x); }
@@ -38,6 +43,10 @@ static double TouchCurveGain(double speed,double threshold,double low,double mid
 - (void)resetRelativeAim;
 - (void)loadFPSConfig;
 - (void)processAimPoint:(CGPoint)p timestamp:(NSTimeInterval)timestamp;
+- (void)clearAimHistory;
+- (void)stopAimOutputClock;
+- (BOOL)publishAimOutputAt:(CFTimeInterval)now;
+- (void)aimOutputFrame:(CADisplayLink *)link;
 - (void)refreshTouchConfiguration;
 - (void)updateInputDebug:(double)speed turn:(double)turn x:(double)x y:(double)y timestamp:(NSTimeInterval)timestamp;
 - (void)resetPadMoveCenter;
@@ -110,6 +119,12 @@ static double TouchCurveGain(double speed,double threshold,double low,double mid
     CGPoint _aimFiltered;
     CGPoint _aimVelocity;
     BOOL _aimVelocityValid;
+    TouchAimSample _aimHistory[TOUCH_AIM_HISTORY];
+    NSUInteger _aimHistoryNext, _aimHistoryCount;
+    double _aimFastDuration;
+    CGPoint _aimTarget, _aimOutput;
+    CFTimeInterval _aimOutputTime;
+    CADisplayLink *_aimOutputClock;
     NSTimer *_aimIdleTimer;
     TouchFPSConfig _fps;
     UIEvent *_aimMoveEvent;
@@ -1420,10 +1435,18 @@ static double TouchSetting(NSString *key, double fallback, double minimum, doubl
     [CATransaction commit];
 }
 
+- (void)clearAimHistory {
+    _aimHistoryNext=0; _aimHistoryCount=0; _aimFastDuration=0;
+    _aimVelocity=CGPointZero; _aimVelocityValid=NO;
+}
+- (void)stopAimOutputClock {
+    [_aimOutputClock invalidate]; _aimOutputClock=nil;
+}
 - (void)resetRelativeAim {
     [_aimIdleTimer invalidate]; _aimIdleTimer=nil;
-    _aimFiltered = CGPointZero;
-    _aimVelocity=CGPointZero; _aimVelocityValid=NO;
+    [self stopAimOutputClock];
+    _aimFiltered=CGPointZero; _aimTarget=CGPointZero; _aimOutput=CGPointZero; _aimOutputTime=0;
+    [self clearAimHistory];
     _aimTimestamp = 0;
     _lastDebugSample=0; _debugHz=0; _lastDebugAt=0;
     if (_inputDebug) _inputDebug.text=@"Input idle — right stick centered";
@@ -1446,28 +1469,41 @@ static double TouchSetting(NSString *key, double fallback, double minimum, doubl
     double dx=(p.x-_aimPrevious.x)/elapsed, dy=(p.y-_aimPrevious.y)/elapsed;
     _aimPrevious=p; _aimTimestamp=timestamp;
     if (!isfinite(dx) || !isfinite(dy)) return;
-    // Short, time-based velocity filter makes identical swipes less dependent
-    // on touch event batching. No extrapolation or movement at rest.
+    // Estimate finger speed over roughly 18 ms of *real* displacement.
+    // Time-weighted averaging avoids treating a burst of coalesced samples
+    // as a sequence of unrelated speed spikes. The latest direction remains
+    // authoritative, including a zero axis; no motion is predicted.
     double rawSpeed=hypot(dx,dy);
     BOOL reversed=(dx*_aimVelocity.x+dy*_aimVelocity.y)<0;
-    if (rawSpeed<0.01) {
-        _aimVelocity=CGPointZero; _aimVelocityValid=NO;
-    } else if (!_aimVelocityValid || elapsed>0.08 || reversed) {
-        _aimVelocity=CGPointMake(dx,dy); _aimVelocityValid=YES;
-    } else {
-        double a=1-exp(-elapsed/0.010);
-        // Follow slowing and stopping more quickly than acceleration.
-        if (rawSpeed<hypot(_aimVelocity.x,_aimVelocity.y)) a=fmax(a,0.85);
-        _aimVelocity=CGPointMake(_aimVelocity.x+(dx-_aimVelocity.x)*a,_aimVelocity.y+(dy-_aimVelocity.y)*a);
-    }
-    // Preserve actual finger direction, including a zero axis; only smooth
-    // the speed estimate. This avoids creating motion perpendicular to a swipe.
+    if (rawSpeed<0.01 || elapsed>0.08 || reversed) [self clearAimHistory];
     if (rawSpeed>=0.01) {
-        double scale=hypot(_aimVelocity.x,_aimVelocity.y)/rawSpeed;
-        dx*=scale; dy*=scale;
+        double interval=fmin(elapsed,0.018);
+        _aimHistory[_aimHistoryNext]=(TouchAimSample){CGPointMake(dx*interval,dy*interval),interval};
+        _aimHistoryNext=(_aimHistoryNext+1)%TOUCH_AIM_HISTORY;
+        if (_aimHistoryCount<TOUCH_AIM_HISTORY) _aimHistoryCount++;
+        double sumX=0,sumY=0,total=0;
+        for (NSUInteger i=0;i<_aimHistoryCount && total<0.018;i++) {
+            NSUInteger index=(_aimHistoryNext+TOUCH_AIM_HISTORY-1-i)%TOUCH_AIM_HISTORY;
+            TouchAimSample sample=_aimHistory[index];
+            double take=fmin(sample.duration,0.018-total);
+            sumX+=sample.delta.x*(take/sample.duration);
+            sumY+=sample.delta.y*(take/sample.duration);
+            total+=take;
+        }
+        double estimated=total>0?hypot(sumX,sumY)/total:rawSpeed;
+        // Follow braking without retaining the speed of an earlier flick.
+        if (estimated>rawSpeed) estimated=rawSpeed+0.25*(estimated-rawSpeed);
+        _aimVelocity=CGPointMake(dx*estimated/rawSpeed,dy*estimated/rawSpeed);
+        _aimVelocityValid=YES;
+        dx=_aimVelocity.x; dy=_aimVelocity.y;
     } else dx=dy=0;
     TouchFPSConfig c=_fps;
     BOOL ads=_padADS || _l2Touch!=nil, fire=_padFire || _r2Touch!=nil;
+    BOOL modeChanged=ads!=_aimWasADS || fire!=_aimWasFire;
+    if (modeChanged) {
+        // A button press must not momentarily center an otherwise steady stick.
+        _aimWasADS=ads; _aimWasFire=fire; _aimFastDuration=0;
+    }
     double h=ads?c.adsH:c.h, v=ads?c.adsV:c.v, smooth=ads?c.adsSmooth:c.smooth, dose=ads?c.adsDose:c.dose;
     if (fire) { dose=fmin(dose,c.fireDose); smooth=fmax(smooth,c.fireSmooth); }
     double speed=hypot(dx,dy);
@@ -1481,7 +1517,12 @@ static double TouchSetting(NSString *key, double fallback, double minimum, doubl
         double lock=c.axisLock*(1-TouchRamp(minor/major/0.55));
         if (ax>ay) dy*=1-lock; else if (ay>ax) dx*=1-lock;
     }
-    double mix=dose*TouchRamp((speed-c.threshold)/(1.5*c.threshold));
+    // Quick turns require a sustained fast movement, not a single jittery
+    // sample. This leaves ordinary tracking and small corrections alone.
+    if (speed>c.threshold && rawSpeed>c.threshold && !reversed && !modeChanged) {
+        _aimFastDuration=fmin(0.018,_aimFastDuration+fmin(elapsed,0.010));
+    } else _aimFastDuration=0;
+    double mix=dose*TouchRamp((speed-c.threshold)/(1.5*c.threshold))*TouchRamp(_aimFastDuration/0.018);
     double gain=1;
     if (c.customCurve) {
         gain=fire?TouchCurveGain(speed,c.threshold,c.fireMicroGain,c.fireMidGain,c.fireFastGain):
@@ -1502,9 +1543,6 @@ static double TouchSetting(NSString *key, double fallback, double minimum, doubl
         if (speed>0 && fabs(dy)>0) y+=c.bias*TouchClamp(fabs(dy)/c.reference,0,1);
     }
     if (c.invertX) x=-x; if (c.invertY) y=-y;
-    if (ads!=_aimWasADS || fire!=_aimWasFire) {
-        _aimFiltered=CGPointZero; _aimWasADS=ads; _aimWasFire=fire;
-    }
     double adaptive=TouchRamp(speed/c.threshold);
     double retention=TouchClamp(smooth/100+c.adaptive*0.42*(1-adaptive)-c.adaptive*0.5*adaptive,0,0.95);
     double alpha=retention>0?1-pow(retention,dt*60):1;
@@ -1521,8 +1559,45 @@ static double TouchSetting(NSString *key, double fallback, double minimum, doubl
     if (magnitude>c.limit) { x*=c.limit/magnitude; y*=c.limit/magnitude; magnitude=c.limit; }
     _aimFiltered=CGPointMake(x,y);
     if (magnitude>0 && magnitude<c.minimum) { x*=c.minimum/magnitude; y*=c.minimum/magnitude; }
-    [_controllerSupport updateRightStick:_controller x:(short)lround(32766*x) y:(short)lround(-32766*y)];
+    _aimTarget=CGPointMake(x,y);
     [self updateInputDebug:speed turn:mix x:x y:y timestamp:timestamp];
+}
+
+// Interpolate toward the most recent measured target, never beyond it.
+// Touch events still publish immediately; display callbacks only finish
+// the small transition between events, and send nothing once settled.
+- (BOOL)publishAimOutputAt:(CFTimeInterval)now {
+    CGPoint target=_aimTarget, old=_aimOutput;
+    double dt=_aimOutputTime>0?TouchClamp(now-_aimOutputTime,0,0.05):1.0/120.0;
+    _aimOutputTime=now;
+    double mag=hypot(target.x,target.y);
+    if (mag<1.0/32766.0) {
+        _aimOutput=CGPointZero;
+    } else {
+        CGPoint from=old;
+        if (from.x*target.x<0) from.x=0;
+        if (from.y*target.y<0) from.y=0;
+        // An approximately 6 ms transition, faster when braking. No extra
+        // user setting and no added look movement from a stopped finger.
+        double tau=mag<hypot(from.x,from.y)?0.003:0.006;
+        double alpha=1-exp(-dt/tau);
+        _aimOutput=CGPointMake(from.x+(target.x-from.x)*alpha,from.y+(target.y-from.y)*alpha);
+        if (fabs(_aimOutput.x-target.x)<1.0/32766.0) _aimOutput.x=target.x;
+        if (fabs(_aimOutput.y-target.y)<1.0/32766.0) _aimOutput.y=target.y;
+    }
+    short oldX=(short)lround(32766*old.x), oldY=(short)lround(-32766*old.y);
+    short newX=(short)lround(32766*_aimOutput.x), newY=(short)lround(-32766*_aimOutput.y);
+    if (oldX==newX && oldY==newY) return NO;
+    [_controllerSupport updateRightStick:_controller x:newX y:newY];
+    return YES;
+}
+- (void)aimOutputFrame:(CADisplayLink *)link {
+    if (link!=_aimOutputClock) { [link invalidate]; return; }
+    if (!_rsTouch || _mnkMode || _level!=OnScreenControlsLevelFull) {
+        [self stopAimOutputClock]; return;
+    }
+    if ([self publishAimOutputAt:CACurrentMediaTime()]) [_controllerSupport updateFinished:_controller];
+    if (CGPointEqualToPoint(_aimTarget,_aimOutput)) [self stopAimOutputClock];
 }
 - (void)updateRelativeAim:(UITouch *)touch {
 #if !TARGET_OS_TV
@@ -1535,6 +1610,16 @@ static double TouchSetting(NSString *key, double fallback, double minimum, doubl
     }
 #endif
     [self processAimPoint:[touch locationInView:_view] timestamp:touch.timestamp];
+    if (_level==OnScreenControlsLevelFull && !_mnkMode) {
+        [self publishAimOutputAt:CACurrentMediaTime()];
+        if (!CGPointEqualToPoint(_aimTarget,_aimOutput) && !_aimOutputClock) {
+            _aimOutputClock=[CADisplayLink displayLinkWithTarget:self selector:@selector(aimOutputFrame:)];
+            [_aimOutputClock addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
+        } else if (CGPointEqualToPoint(_aimTarget,_aimOutput)) [self stopAimOutputClock];
+    } else {
+        // Preserve the legacy partial-controller path.
+        [_controllerSupport updateRightStick:_controller x:(short)lround(32766*_aimTarget.x) y:(short)lround(-32766*_aimTarget.y)];
+    }
     // Keep only one idle timer instead of queuing a block for every sample.
     double idle=_fps.idle;
     if (_aimIdleTimer.isValid) {
@@ -1545,8 +1630,9 @@ static double TouchSetting(NSString *key, double fallback, double minimum, doubl
             OnScreenControls *strongSelf=weakSelf;
             if (!strongSelf || strongSelf->_aimIdleTimer!=timer) return;
             strongSelf->_aimIdleTimer=nil;
-            strongSelf->_aimFiltered=CGPointZero;
-            strongSelf->_aimVelocity=CGPointZero; strongSelf->_aimVelocityValid=NO;
+            [strongSelf stopAimOutputClock];
+            strongSelf->_aimFiltered=CGPointZero; strongSelf->_aimTarget=CGPointZero; strongSelf->_aimOutput=CGPointZero; strongSelf->_aimOutputTime=0;
+            [strongSelf clearAimHistory];
             [strongSelf->_controllerSupport updateRightStick:strongSelf->_controller x:0 y:0];
             [strongSelf->_controllerSupport updateFinished:strongSelf->_controller];
             if (strongSelf->_inputDebug) strongSelf->_inputDebug.text=@"Input idle — right stick centered";
