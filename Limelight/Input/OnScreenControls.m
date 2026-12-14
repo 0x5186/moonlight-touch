@@ -106,7 +106,7 @@ static double TouchCurveGain(double speed,double threshold,double low,double mid
     CGPoint _aimPrevious;
     NSTimeInterval _aimTimestamp;
     CGPoint _aimFiltered;
-    NSUInteger _aimGeneration;
+    NSTimer *_aimIdleTimer;
     TouchFPSConfig _fps;
     UIEvent *_aimMoveEvent;
     NSTimeInterval _lastDebugAt, _lastDebugSample;
@@ -1417,10 +1417,11 @@ static double TouchSetting(NSString *key, double fallback, double minimum, doubl
 }
 
 - (void)resetRelativeAim {
-    _aimGeneration++;
+    [_aimIdleTimer invalidate]; _aimIdleTimer=nil;
     _aimFiltered = CGPointZero;
     _aimTimestamp = 0;
-    _lastDebugSample=0; _debugHz=0;
+    _lastDebugSample=0; _debugHz=0; _lastDebugAt=0;
+    if (_inputDebug) _inputDebug.text=@"Input idle — right stick centered";
 }
 
 - (void)startRelativeAim:(UITouch *)touch {
@@ -1506,17 +1507,24 @@ static double TouchSetting(NSString *key, double fallback, double minimum, doubl
     }
 #endif
     [self processAimPoint:[touch locationInView:_view] timestamp:touch.timestamp];
-    NSUInteger generation=++_aimGeneration;
+    // Keep only one idle timer instead of queuing a block for every sample.
     double idle=_fps.idle;
-    __weak OnScreenControls *weakSelf=self;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(idle*NSEC_PER_SEC)),dispatch_get_main_queue(), ^{
-        OnScreenControls *strongSelf=weakSelf;
-        if (!strongSelf || strongSelf->_aimGeneration!=generation) return;
-        strongSelf->_aimFiltered=CGPointZero;
-        [strongSelf->_controllerSupport updateRightStick:strongSelf->_controller x:0 y:0];
-        [strongSelf->_controllerSupport updateFinished:strongSelf->_controller];
-        [strongSelf updateInputDebug:0 turn:0 x:0 y:0 timestamp:strongSelf->_aimTimestamp+idle];
-    });
+    if (_aimIdleTimer.isValid) {
+        _aimIdleTimer.fireDate=[NSDate dateWithTimeIntervalSinceNow:idle];
+    } else {
+        __weak OnScreenControls *weakSelf=self;
+        _aimIdleTimer=[NSTimer timerWithTimeInterval:idle repeats:NO block:^(NSTimer *timer) {
+            OnScreenControls *strongSelf=weakSelf;
+            if (!strongSelf || strongSelf->_aimIdleTimer!=timer) return;
+            strongSelf->_aimIdleTimer=nil;
+            strongSelf->_aimFiltered=CGPointZero;
+            [strongSelf->_controllerSupport updateRightStick:strongSelf->_controller x:0 y:0];
+            [strongSelf->_controllerSupport updateFinished:strongSelf->_controller];
+            if (strongSelf->_inputDebug) strongSelf->_inputDebug.text=@"Input idle — right stick centered";
+            strongSelf->_lastDebugSample=0; strongSelf->_debugHz=0; strongSelf->_lastDebugAt=0;
+        }];
+        [[NSRunLoop mainRunLoop] addTimer:_aimIdleTimer forMode:NSRunLoopCommonModes];
+    }
 }
 
 - (BOOL)handleTouchMovedEvent:(NSSet *)touches withEvent:(UIEvent *)event {
@@ -1628,6 +1636,12 @@ static double TouchSetting(NSString *key, double fallback, double minimum, doubl
                 for (UITouch *touch in touches) {
                     NSString *slot=[_padTouches objectForKey:touch];
                     if (!slot || [self padIsDpad:slot] || touch==_rsTouch) continue;
+                    NSArray *keys=[self padBindingKeysForSlot:slot];
+                    BOOL trigger=[keys containsObject:@"LT"] || [keys containsObject:@"RT"];
+                    // Opt in to trigger-finger aiming; a held firing finger
+                    // should not wobble the camera in the stable FPS setup.
+                    if (trigger && TouchSetting(@"TouchFPSAimOnTrigger",0,0,1)<=0) continue;
+                    if (!trigger && TouchSetting(@"TouchFPSSlide",0,0,1)>0) continue;
                     CGPoint p=[touch locationInView:_view], prev=[touch previousLocationInView:_view];
                     double distance=hypot(p.x-prev.x,p.y-prev.y);
                     if (distance>best) { best=distance; candidate=touch; }
@@ -1661,7 +1675,9 @@ static double TouchSetting(NSString *key, double fallback, double minimum, doubl
             NSArray *heldKeys=[self padBindingKeysForSlot:padSlot];
             if (dpad || (slide && touch!=_rsTouch && ![self padSlotLatches:padSlot] && ![heldKeys containsObject:@"LT"] && ![heldKeys containsObject:@"RT"])) {
                 NSString *next=[self padSlotAtPoint:touchLocation dpadOnly:dpad];
-                if (next && ![next isEqualToString:padSlot] && ![self padSlotLatches:next]) {
+                NSArray *nextKeys=next?[self padBindingKeysForSlot:next]:@[];
+                if (next && ![next isEqualToString:padSlot] && ![self padSlotLatches:next] &&
+                    ![nextKeys containsObject:@"LT"] && ![nextKeys containsObject:@"RT"]) {
                     [_padTouches setObject:next forKey:touch]; [self refreshPadButtons]; updated=YES;
                 }
             }
@@ -1706,7 +1722,8 @@ static double TouchSetting(NSString *key, double fallback, double minimum, doubl
                 }
                 BOOL sprintEnabled=TouchSetting(@"TouchFPSAutoSprint",0,0,1)>0;
                 double threshold=TouchSetting(@"TouchFPSSprintAt",95,60,100)/100;
-                BOOL sprint=sprintEnabled && -yStickVal>=(_padAutoSprint?threshold-0.1:threshold);
+                double forward=TouchSetting(@"TouchMoveInvertY",0,0,1)>0?yStickVal:-yStickVal;
+                BOOL sprint=sprintEnabled && forward>=(_padAutoSprint?threshold-0.1:threshold);
                 if (sprint!=_padAutoSprint) { _padAutoSprint=sprint; [self refreshPadButtons]; }
             }
             if (TouchSetting(@"TouchMoveInvertX",0,0,1)>0) xStickVal=-xStickVal;

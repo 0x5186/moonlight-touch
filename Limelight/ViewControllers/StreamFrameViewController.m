@@ -198,7 +198,7 @@
         @"rows":@[@[@"TouchAimSmooth",@"Smoothing",@15,@0,@95,@"%"],@[@"TouchAimNoise",@"Ignore very slow motion",@0,@0,@100,@" pt/s"],@[@"TouchAimReference",@"Reference swipe speed",@600,@100,@2000,@" pt/s"],@[@"TouchAimMin",@"Minimum nonzero output",@0,@0,@40,@"%"],@[@"TouchAimIdleMs",@"Return-to-center delay",@35,@16,@100,@" ms"]]},
       @{@"title":@"FPS stability / adaptive filtering", @"footer":@"Adaptive smoothing protects micro-movements and reduces lag on fast turns. Stop assist clears stale motion faster. Axis stabilization only affects nearly straight swipes.", @"rows":@[@[@"TouchFPSAdaptive",@"Adaptive smoothing",@65,@0,@100,@"%"],@[@"TouchFPSAxisLock",@"Straight swipe stabilization",@30,@0,@100,@"%"],@[@"TouchFPSStopAssist",@"Stop / reversal response",@70,@0,@100,@"%"],@[@"TouchFPSCoalesced",@"Process intermediate touch samples",@1,@0,@1,@"switch"],@[@"TouchFPSDebug",@"Live input diagnostics",@0,@0,@1,@"switch"]]},
             @{@"title":@"Custom response curve", @"footer":@"Optional gain curve with separate normal, ADS and RT values. 100% leaves that speed range unchanged. Use the FPS Stable preset first.", @"rows":@[@[@"TouchFPSCustomCurve",@"Enable custom gain curve",@0,@0,@1,@"switch"],@[@"TouchFPSMicro",@"Normal micro gain",@80,@0,@200,@"%"],@[@"TouchFPSMid",@"Normal medium gain",@100,@0,@200,@"%"],@[@"TouchFPSFast",@"Normal fast gain",@100,@0,@200,@"%"],@[@"TouchFPSADSMicro",@"ADS micro gain",@80,@0,@200,@"%"],@[@"TouchFPSADSMid",@"ADS medium gain",@100,@0,@200,@"%"],@[@"TouchFPSADSFast",@"ADS fast gain",@100,@0,@200,@"%"],@[@"TouchFPSFireMicro",@"RT micro gain",@75,@0,@200,@"%"],@[@"TouchFPSFireMid",@"RT medium gain",@90,@0,@200,@"%"],@[@"TouchFPSFireFast",@"RT fast gain",@100,@0,@200,@"%"]]},
-            @{@"title":@"HUD comfort", @"footer":@"Hitboxes extend the touch area without changing the icon. Edit HUD also lets you set individual hitbox padding and priority. Trigger buttons stay held during other swipes.", @"rows":@[@[@"TouchFPSHitbox",@"Extra touch padding",@4,@0,@24,@" pt"],@[@"TouchFPSHaptics",@"Haptic button feedback",@0,@0,@1,@"switch"],@[@"TouchFPSSlide",@"Slide between non-trigger buttons",@0,@0,@1,@"switch"],@[@"TouchFPSButtonDrag",@"Button aiming threshold",@5,@0.5,@30,@" pt"],@[@"TouchFPSEdgeGuard",@"Ignore empty edge touches",@0,@0,@24,@" pt"]]},
+            @{@"title":@"HUD comfort", @"footer":@"Hitboxes extend the touch area without changing the icon. Edit HUD also lets you set individual hitbox padding and priority. Trigger buttons stay held during other swipes.", @"rows":@[@[@"TouchFPSHitbox",@"Extra touch padding",@4,@0,@24,@" pt"],@[@"TouchFPSHaptics",@"Haptic button feedback",@0,@0,@1,@"switch"],@[@"TouchFPSSlide",@"Slide between non-trigger buttons",@0,@0,@1,@"switch"],@[@"TouchFPSButtonDrag",@"Button aiming threshold",@5,@0.5,@30,@" pt"],@[@"TouchFPSAimOnTrigger",@"Aim by dragging LT / RT",@0,@0,@1,@"switch"],@[@"TouchFPSEdgeGuard",@"Ignore empty edge touches",@0,@0,@24,@" pt"]]},
       @{@"title":@"Quick turn acceleration", @"footer":@"Keep your normal sensitivity low for precision. A fast swipe blends toward the maximum stick output. Dose controls how much extra speed you get; threshold controls how fast your finger must move. Start at 70% and 350 pt/s. Applies to relative swipe only.",
         @"rows":@[@[@"TouchAimTurnDose",@"Quick turn dose",@70,@0,@100,@"%"],@[@"TouchAimTurnThreshold",@"Fast swipe threshold",@350,@50,@1500,@" pt/s"]]},
       @{@"title":@"ADS (LT)", @"footer":@"Independent aim settings when the virtual left trigger is active, including remapped buttons.",
@@ -261,7 +261,7 @@
         @"TouchAimTurnDose":@85,@"TouchAimTurnThreshold":@420,@"TouchAimADSH":@18,@"TouchAimADSV":@14,@"TouchAimADSSmooth":@35,@"TouchAimADSTurnDose":@0,
         @"TouchAimFireGain":@85,@"TouchAimRecoilBias":@0,@"TouchFPSFireVertical":@80,@"TouchFPSFireTurn":@10,@"TouchFPSFireSmooth":@40,
         @"TouchFPSAdaptive":@65,@"TouchFPSAxisLock":@35,@"TouchFPSStopAssist":@80,@"TouchFPSCoalesced":@1,@"TouchFPSCustomCurve":@0,
-        @"TouchPadButtonAim":@1,@"TouchFPSButtonDrag":@5,@"TouchFPSSlide":@0,@"TouchFPSHitbox":@4,
+        @"TouchPadButtonAim":@1,@"TouchFPSButtonDrag":@5,@"TouchFPSAimOnTrigger":@0,@"TouchFPSSlide":@0,@"TouchFPSHitbox":@4,
         @"TouchMoveSaturation":@65,@"TouchMoveDeadZone":@15,@"TouchMoveCurve":@115,@"TouchMoveMin":@0,@"TouchFPSMoveAxis":@35};
 }
 - (void)showFPSProfiles {
@@ -271,12 +271,12 @@
     }]];
     [a addAction:[UIAlertAction actionWithTitle:@"Apply Fast / responsive" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){
         NSMutableDictionary *p=[[self stableFPSPreset] mutableCopy];
-        [p addEntriesFromDictionary:@{@"TouchAimH":@40,@"TouchAimV":@28,@"TouchAimSmooth":@10,@"TouchAimTurnDose":@95,@"TouchAimTurnThreshold":@300,@"TouchFPSAdaptive":@30,@"TouchFPSFireSmooth":@25,@"TouchFPSFireTurn":@20,@"TouchFPSFireGain":@100}];
+        [p addEntriesFromDictionary:@{@"TouchAimH":@40,@"TouchAimV":@28,@"TouchAimSmooth":@10,@"TouchAimTurnDose":@95,@"TouchAimTurnThreshold":@300,@"TouchFPSAdaptive":@30,@"TouchFPSFireSmooth":@25,@"TouchFPSFireTurn":@20,@"TouchAimFireGain":@100}];
         [self applyFPSValues:p replace:NO];
     }]];
     [a addAction:[UIAlertAction actionWithTitle:@"Apply Smooth / precision" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){
         NSMutableDictionary *p=[[self stableFPSPreset] mutableCopy];
-        [p addEntriesFromDictionary:@{@"TouchAimH":@22,@"TouchAimV":@16,@"TouchAimSmooth":@40,@"TouchAimTurnDose":@60,@"TouchAimTurnThreshold":@500,@"TouchFPSAdaptive":@85,@"TouchFPSFireSmooth":@50,@"TouchFPSFireTurn":@0,@"TouchFPSFireGain":@75}];
+        [p addEntriesFromDictionary:@{@"TouchAimH":@22,@"TouchAimV":@16,@"TouchAimSmooth":@40,@"TouchAimTurnDose":@60,@"TouchAimTurnThreshold":@500,@"TouchFPSAdaptive":@85,@"TouchFPSFireSmooth":@50,@"TouchFPSFireTurn":@0,@"TouchAimFireGain":@75}];
         [self applyFPSValues:p replace:NO];
     }]];
     [a addAction:[UIAlertAction actionWithTitle:@"Local profile slots" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){
@@ -365,7 +365,7 @@
         @"TouchAimADSTurnDose":@"Independent quick-turn dose while LT is active. 0% keeps scoped aiming precise; raise if you also want fast turns while aiming.",
         @"TouchAimFireGain":@"Relative swipe sensitivity while RT is held. 100% changes nothing; 75% is softer; 125% is faster. Other buttons remain usable.",
         @"TouchAimRecoilBias":@"Manual vertical swipe correction while RT is held. 0 disables it. Positive adds downward motion before axis inversion; negative adds upward motion. Only a vertical finger component can activate it; a straight horizontal swipe and stationary finger do not generate vertical correction.",
-        @"TouchPadButtonAim":@"On lets you drag a held HUD button to steer if no dedicated camera finger is active. Off restricts aiming to the free camera area. Holding RT never disables other buttons.",
+        @"TouchPadButtonAim":@"On lets you drag an ordinary held HUD button to steer if no dedicated camera finger is active. Trigger dragging is separately opt-in. Slide between buttons takes priority when enabled. Off restricts aiming to the free camera area.",
         @"TouchPadToggleADS":@"On makes the LT HUD slot toggle on/off with each press instead of holding. Off uses normal hold-to-aim. Remapped LT actions on other slots still work as hold.",
         @"TouchPadLTStrength":@"Virtual left trigger pressure. 100% is fully pressed. Lower it for games that use analog trigger pressure.",
         @"TouchPadRTStrength":@"Virtual right trigger pressure. 100% is fully pressed. Some games ignore low trigger values.",
@@ -393,8 +393,9 @@
         @"TouchFPSFireFast":@"Fast-swipe gain while RT is held. Does not override the RT quick-turn cap.",
         @"TouchFPSHitbox":@"Extra touch padding on every controller button in screen points. Visible button hits normally win over padded areas. Per-button padding is set in Edit HUD.",
         @"TouchFPSHaptics":@"Light local feedback on button presses on compatible iPhones. Off avoids extra vibration.",
-        @"TouchFPSSlide":@"Allows a finger to slide between ordinary buttons. Trigger and latched button holds are protected. Off preserves each button until release.",
-        @"TouchFPSButtonDrag":@"Minimum movement per event to take camera ownership from a button. Raise to prevent tiny firing-thumb movement from steering.",
+        @"TouchFPSSlide":@"Allows a finger to slide between ordinary buttons instead of aiming with those buttons. Trigger and latched button holds are protected. Off preserves each button until release.",
+        @"TouchFPSButtonDrag":@"Minimum movement per event to take camera ownership from a button. Raise to prevent accidental aiming. A free camera finger always has priority.",
+        @"TouchFPSAimOnTrigger":@"Off keeps your firing and ADS fingers completely separate from the camera. On lets you intentionally drag LT or RT to aim if no free camera finger is active. Start with Off for stable firing.",
         @"TouchFPSEdgeGuard":@"Ignore new touches on empty screen edges. Actual HUD button hits are still accepted.",
         @"TouchFPSFireVertical":@"Additional vertical sensitivity while holding RT. 70% softens up/down swipes; 100% is neutral. It does not counteract in-game recoil automatically.",
         @"TouchFPSFireTurn":@"Caps quick-turn dose during RT. 0% disables acceleration during firing; 20% allows mild fast turns. Normal quick turn remains unchanged.",
