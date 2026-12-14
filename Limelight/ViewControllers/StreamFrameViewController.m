@@ -322,8 +322,23 @@
         @"TouchMoveSaturation":@65,@"TouchMoveDeadZone":@15,@"TouchMoveCurve":@115,@"TouchMoveMin":@0,@"TouchFPSMoveAxis":@35};
 }
 - (void)showFPSProfiles {
-    UIAlertController *a=[UIAlertController alertControllerWithTitle:@"Profils FPS" message:@"Choisis un profil prêt à jouer. Ton HUD et tes boutons restent inchangés. Sauvegarde tes réglages si tu veux les retrouver." preferredStyle:UIAlertControllerStyleAlert];
-    [a addAction:[UIAlertAction actionWithTitle:@"FPS Stable (conseillé)" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){
+    UIAlertController *a=[UIAlertController alertControllerWithTitle:@"Profils FPS" message:@"Manette naturelle : réponse analogique simple, sans correction directionnelle ni changement de sensibilité pendant le tir. Essaie ce profil si ton jeu fonctionne mieux avec une manette physique. Ton HUD et tes boutons restent inchangés." preferredStyle:UIAlertControllerStyleAlert];
+    [a addAction:[UIAlertAction actionWithTitle:@"Manette naturelle (conseillé)" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){
+        NSMutableDictionary *p=[[self stableFPSPreset] mutableCopy];
+        // Standard linear analog response, without stacked axis correction
+        // or firing multipliers. Keep the existing sensitivity/ADS values.
+        [p addEntriesFromDictionary:@{@"TouchAimCurve":@100,@"TouchAimSmooth":@15,@"TouchAimADSSmooth":@15,@"TouchAimNoise":@0,
+            @"TouchAimIdleMs":@20,@"TouchAimTurnDose":@65,@"TouchAimTurnThreshold":@500,@"TouchAimADSTurnDose":@0,
+            @"TouchAimFireGain":@100,@"TouchAimRecoilBias":@0,@"TouchFPSFireVertical":@100,@"TouchFPSFireTurn":@0,@"TouchFPSFireSmooth":@15,
+            @"TouchFPSAdaptive":@25,@"TouchFPSAxisLock":@0,@"TouchFPSStopAssist":@90,@"TouchFPSCustomCurve":@0,@"TouchPadButtonAim":@0}];
+        NSUserDefaults *d=NSUserDefaults.standardUserDefaults;
+        for (NSString *key in @[@"TouchAimH",@"TouchAimV",@"TouchAimADSH",@"TouchAimADSV"]) {
+            NSNumber *saved=[d objectForKey:key];
+            if (saved) p[key]=saved;
+        }
+        [self applyFPSValues:p replace:NO];
+    }]];
+    [a addAction:[UIAlertAction actionWithTitle:@"FPS Stable" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){
         [self applyFPSValues:[self stableFPSPreset] replace:NO];
     }]];
     [a addAction:[UIAlertAction actionWithTitle:@"Rapide / réactif" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){

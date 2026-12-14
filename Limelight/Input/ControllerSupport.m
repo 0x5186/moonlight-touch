@@ -606,22 +606,21 @@ static const double MOUSE_SPEED_DIVISOR = 1.25;
                 capabilities |= LI_CCAP_BATTERY_STATE;
             }
         }
-        else {
-            // This is a virtual controller corresponding to our OSC
-
-            // TODO: Support various layouts and button labels on the OSC
-            type = LI_CTYPE_XBOX;
-            capabilities = 0;
-            supportedButtonFlags =
-                PLAY_FLAG | BACK_FLAG | UP_FLAG | DOWN_FLAG | LEFT_FLAG | RIGHT_FLAG |
-                LB_FLAG | RB_FLAG | LS_CLK_FLAG | RS_CLK_FLAG | A_FLAG | B_FLAG | X_FLAG | Y_FLAG;
-        }
+    }
+    else {
+        // The on-screen controller has no GCController object. Advertise
+        // its actual standard gamepad layout, not an unknown empty device.
+        type = LI_CTYPE_XBOX;
+        capabilities = 0;
+        supportedButtonFlags =
+            PLAY_FLAG | BACK_FLAG | UP_FLAG | DOWN_FLAG | LEFT_FLAG | RIGHT_FLAG |
+            LB_FLAG | RB_FLAG | LS_CLK_FLAG | RS_CLK_FLAG | A_FLAG | B_FLAG | X_FLAG | Y_FLAG;
     }
 
     // Report the new controller to the host
     // NB: This will fail if the connection hasn't been fully established yet
     // and we will try again later.
-    if (LiSendControllerArrivalEvent(controller.playerIndex,
+    if (LiSendControllerArrivalEvent(_multiController ? limeController.playerIndex : 0,
                                      [self getActiveGamepadMask],
                                      type,
                                      supportedButtonFlags,

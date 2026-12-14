@@ -108,6 +108,8 @@ static double TouchCurveGain(double speed,double threshold,double low,double mid
     CGPoint _aimPrevious;
     NSTimeInterval _aimTimestamp;
     CGPoint _aimFiltered;
+    CGPoint _aimVelocity;
+    BOOL _aimVelocityValid;
     NSTimer *_aimIdleTimer;
     TouchFPSConfig _fps;
     UIEvent *_aimMoveEvent;
@@ -1421,6 +1423,7 @@ static double TouchSetting(NSString *key, double fallback, double minimum, doubl
 - (void)resetRelativeAim {
     [_aimIdleTimer invalidate]; _aimIdleTimer=nil;
     _aimFiltered = CGPointZero;
+    _aimVelocity=CGPointZero; _aimVelocityValid=NO;
     _aimTimestamp = 0;
     _lastDebugSample=0; _debugHz=0; _lastDebugAt=0;
     if (_inputDebug) _inputDebug.text=@"Input idle — right stick centered";
@@ -1436,10 +1439,33 @@ static double TouchSetting(NSString *key, double fallback, double minimum, doubl
 - (void)processAimPoint:(CGPoint)p timestamp:(NSTimeInterval)timestamp {
     double elapsed=timestamp-_aimTimestamp;
     if (elapsed<=0 || !isfinite(elapsed)) return; // discard duplicate/coalesced stale samples
-    double dt=TouchClamp(elapsed,0.001,0.25);
-    double dx=(p.x-_aimPrevious.x)/dt, dy=(p.y-_aimPrevious.y)/dt;
+    // Keep the previous anchor for sub-millisecond samples: the next real
+    // interval includes their displacement instead of creating a velocity spike.
+    if (elapsed<0.001) return;
+    double dt=fmin(elapsed,0.25);
+    double dx=(p.x-_aimPrevious.x)/elapsed, dy=(p.y-_aimPrevious.y)/elapsed;
     _aimPrevious=p; _aimTimestamp=timestamp;
     if (!isfinite(dx) || !isfinite(dy)) return;
+    // Short, time-based velocity filter makes identical swipes less dependent
+    // on touch event batching. No extrapolation or movement at rest.
+    double rawSpeed=hypot(dx,dy);
+    BOOL reversed=(dx*_aimVelocity.x+dy*_aimVelocity.y)<0;
+    if (rawSpeed<0.01) {
+        _aimVelocity=CGPointZero; _aimVelocityValid=NO;
+    } else if (!_aimVelocityValid || elapsed>0.08 || reversed) {
+        _aimVelocity=CGPointMake(dx,dy); _aimVelocityValid=YES;
+    } else {
+        double a=1-exp(-elapsed/0.010);
+        // Follow slowing and stopping more quickly than acceleration.
+        if (rawSpeed<hypot(_aimVelocity.x,_aimVelocity.y)) a=fmax(a,0.85);
+        _aimVelocity=CGPointMake(_aimVelocity.x+(dx-_aimVelocity.x)*a,_aimVelocity.y+(dy-_aimVelocity.y)*a);
+    }
+    // Preserve actual finger direction, including a zero axis; only smooth
+    // the speed estimate. This avoids creating motion perpendicular to a swipe.
+    if (rawSpeed>=0.01) {
+        double scale=hypot(_aimVelocity.x,_aimVelocity.y)/rawSpeed;
+        dx*=scale; dy*=scale;
+    } else dx=dy=0;
     TouchFPSConfig c=_fps;
     BOOL ads=_padADS || _l2Touch!=nil, fire=_padFire || _r2Touch!=nil;
     double h=ads?c.adsH:c.h, v=ads?c.adsV:c.v, smooth=ads?c.adsSmooth:c.smooth, dose=ads?c.adsDose:c.dose;
@@ -1484,8 +1510,8 @@ static double TouchSetting(NSString *key, double fallback, double minimum, doubl
     double alpha=retention>0?1-pow(retention,dt*60):1;
     alpha+=(1-alpha)*mix;
     double previous=hypot(_aimFiltered.x,_aimFiltered.y), target=hypot(x,y);
-    BOOL reversed=(x*_aimFiltered.x+y*_aimFiltered.y)<0;
-    if (target<previous || reversed) alpha+=(1-alpha)*c.stopAssist;
+    BOOL outputReversed=(x*_aimFiltered.x+y*_aimFiltered.y)<0;
+    if (target<previous || outputReversed) alpha+=(1-alpha)*c.stopAssist;
     if (speed==0) { x=y=0; _aimFiltered=CGPointZero; }
     else {
         x=_aimFiltered.x+(x-_aimFiltered.x)*alpha;
@@ -1520,6 +1546,7 @@ static double TouchSetting(NSString *key, double fallback, double minimum, doubl
             if (!strongSelf || strongSelf->_aimIdleTimer!=timer) return;
             strongSelf->_aimIdleTimer=nil;
             strongSelf->_aimFiltered=CGPointZero;
+            strongSelf->_aimVelocity=CGPointZero; strongSelf->_aimVelocityValid=NO;
             [strongSelf->_controllerSupport updateRightStick:strongSelf->_controller x:0 y:0];
             [strongSelf->_controllerSupport updateFinished:strongSelf->_controller];
             if (strongSelf->_inputDebug) strongSelf->_inputDebug.text=@"Input idle — right stick centered";
