@@ -180,6 +180,7 @@
 
 @interface TouchControllerTuningController : UITableViewController
 @property (nonatomic) BOOL movementOnly;
+@property (nonatomic) BOOL advanced;
 @property (nonatomic, weak) StreamView *streamView;
 @property (nonatomic, strong) NSArray<NSDictionary *> *groups;
 @end
@@ -213,17 +214,73 @@
     return @[@{@"title":@"Left stick", @"footer":@"Dead zone ignores small motion. Saturation is the distance needed for full speed; it is always above the dead zone. Curve above 100% favors walking precision.",
        @"rows":@[@[@"TouchMoveSaturation",@"Saturation",@55,@30,@100,@"%"],@[@"TouchMoveDeadZone",@"Dead zone",@5,@0,@80,@"%"],@[@"TouchMoveCurve",@"Response curve",@100,@25,@300,@"%"],@[@"TouchMoveMin",@"Minimum movement",@0,@0,@50,@"%"],@[@"TouchMoveInvertX",@"Invert movement X",@0,@0,@1,@"switch"],@[@"TouchMoveInvertY",@"Invert movement Y",@0,@0,@1,@"switch"],@[@"TouchPadSprintWindow",@"Double tap L3 window (0 = off)",@100,@0,@500,@" ms"],@[@"TouchFPSMoveFloating",@"Floating movement stick",@0,@0,@1,@"switch"],@[@"TouchFPSMoveAxis",@"Straight movement assist",@0,@0,@100,@"%"],@[@"TouchFPSAutoSprint",@"Sprint at full forward input (L3)",@0,@0,@1,@"switch"],@[@"TouchFPSSprintAt",@"Auto sprint threshold",@95,@60,@100,@"%"]]}];
 }
+- (NSArray *)simpleGroups {
+    // Reuse the full schema for defaults and limits. The simplified screen
+    // changes presentation only; existing preferences and profiles stay valid.
+    NSMutableDictionary *byKey=[NSMutableDictionary dictionary];
+    for (NSDictionary *group in (self.movementOnly?[self movementGroups]:[self aimGroups])) {
+        for (NSArray *row in group[@"rows"]) byKey[row[0]]=row;
+    }
+    NSArray *specs=self.movementOnly?@[
+        @[@"Déplacement", @"Règle la manette gauche. Les boutons et le HUD ne sont pas modifiés.", @[
+            @[@"TouchMoveDeadZone",@"Zone morte",@"Monte si ton personnage bouge alors que ton doigt est presque immobile."],
+            @[@"TouchMoveSaturation",@"Distance pour courir",@"Plus bas = vitesse maximale atteinte avec un déplacement plus court du pouce."],
+            @[@"TouchFPSMoveFloating",@"Joystick flottant",@"Le joystick se place sous ton pouce dans la zone gauche."]]]
+    ]:@[
+        @[@"Caméra", @"Petite sensibilité pour viser précisément, accélération pour te retourner rapidement.", @[
+            @[@"TouchAimH",@"Sensibilité horizontale",@"Vitesse de la caméra de gauche à droite."],
+            @[@"TouchAimV",@"Sensibilité verticale",@"Vitesse de la caméra de haut en bas."],
+            @[@"TouchAimTurnDose",@"Accélération",@"0 = désactivée. Monte pour te retourner plus vite avec un swipe rapide, sans augmenter la sensibilité des petits mouvements."],
+            @[@"TouchAimSmooth",@"Fluidité",@"Monte si la caméra tremble. Baisse si elle paraît lente à répondre."]]],
+        @[@"Visée (LT)", @"Maintiens LT et glisse le doigt pour déplacer la caméra.", @[
+            @[@"TouchAimADSH",@"Sensibilité en visée horizontale",@"Vitesse gauche/droite lorsque tu maintiens LT."],
+            @[@"TouchAimADSV",@"Sensibilité en visée verticale",@"Vitesse haut/bas lorsque tu maintiens LT."]]],
+        @[@"Tir (RT)", @"RT tire uniquement. La caméra est contrôlée par LT ou un doigt libre.", @[
+            @[@"TouchAimFireGain",@"Sensibilité pendant le tir",@"100 % = normale ; 80 % = mouvements plus doux pendant RT."],
+            @[@"TouchFPSFireSmooth",@"Stabilité pendant le tir",@"Monte si tes mouvements manuels sont trop brusques. Ne modifie pas le recul créé par le jeu."]]]
+    ];
+    NSMutableArray *result=[NSMutableArray array];
+    for (NSArray *section in specs) {
+        NSMutableArray *rows=[NSMutableArray array];
+        for (NSArray *spec in section[2]) {
+            NSMutableArray *row=[byKey[spec[0]] mutableCopy];
+            if (!row) continue;
+            row[1]=spec[1]; [row addObject:spec[2]];
+            [rows addObject:row];
+        }
+        [result addObject:@{@"title":section[0],@"footer":section[1],@"rows":rows}];
+    }
+    return result;
+}
+- (NSArray *)visibleGroups {
+    return self.advanced?(self.movementOnly?[self movementGroups]:[self aimGroups]):[self simpleGroups];
+}
+- (void)updateTuningNavigation {
+    self.title=self.advanced?@"Réglages avancés":(self.movementOnly?@"Déplacement":@"Sensibilité FPS");
+    self.navigationItem.rightBarButtonItems=@[
+        [[UIBarButtonItem alloc] initWithTitle:@"OK" style:UIBarButtonItemStyleDone target:self action:@selector(closeTuning)],
+        [[UIBarButtonItem alloc] initWithTitle:self.advanced?@"Simple":@"Avancé" style:UIBarButtonItemStylePlain target:self action:@selector(toggleAdvanced)]
+    ];
+    self.navigationItem.leftBarButtonItems=@[
+        [[UIBarButtonItem alloc] initWithTitle:@"Profils" style:UIBarButtonItemStylePlain target:self action:@selector(showFPSProfiles)],
+        [[UIBarButtonItem alloc] initWithTitle:@"Réinit." style:UIBarButtonItemStylePlain target:self action:@selector(resetTuning)]
+    ];
+}
+- (void)toggleAdvanced {
+    self.advanced=!self.advanced;
+    self.groups=[self visibleGroups];
+    [self updateTuningNavigation]; [self.tableView reloadData];
+    if (self.groups.count && [self.groups[0][@"rows"] count]) {
+        [self.tableView scrollToRowAtIndexPath:[NSIndexPath indexPathForRow:0 inSection:0] atScrollPosition:UITableViewScrollPositionTop animated:NO];
+    }
+}
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title=self.movementOnly ? @"Movement Settings" : @"Controller Settings";
+    self.advanced=NO;
     self.tableView.rowHeight=UITableViewAutomaticDimension;
     self.tableView.estimatedRowHeight=88;
-    self.groups=self.movementOnly ? [self movementGroups] : [self aimGroups];
-    self.navigationItem.rightBarButtonItem=[[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemDone target:self action:@selector(closeTuning)];
-    self.navigationItem.leftBarButtonItems=@[
-        [[UIBarButtonItem alloc] initWithTitle:@"Profiles" style:UIBarButtonItemStylePlain target:self action:@selector(showFPSProfiles)],
-        [[UIBarButtonItem alloc] initWithTitle:@"Reset" style:UIBarButtonItemStylePlain target:self action:@selector(resetTuning)]
-    ];
+    self.groups=[self visibleGroups];
+    [self updateTuningNavigation];
 }
 - (void)closeTuning { [self.streamView refreshTouchConfiguration]; [self dismissViewControllerAnimated:YES completion:nil]; }
 - (NSArray *)allFPSRows {
@@ -233,7 +290,7 @@
     return rows;
 }
 - (void)reloadFPSPage {
-    self.groups=self.movementOnly?[self movementGroups]:[self aimGroups];
+    self.groups=[self visibleGroups];
     [self.tableView reloadData]; [self.streamView refreshTouchConfiguration];
 }
 - (NSDictionary *)fpsSnapshot {
@@ -265,28 +322,29 @@
         @"TouchMoveSaturation":@65,@"TouchMoveDeadZone":@15,@"TouchMoveCurve":@115,@"TouchMoveMin":@0,@"TouchFPSMoveAxis":@35};
 }
 - (void)showFPSProfiles {
-    UIAlertController *a=[UIAlertController alertControllerWithTitle:@"FPS Profiles" message:@"Presets change controller tuning, not your button bindings or layout. Save your setup in a local slot before trying a preset. JSON export/import contains controller tuning only." preferredStyle:UIAlertControllerStyleAlert];
-    [a addAction:[UIAlertAction actionWithTitle:@"Apply FPS Stable (recommended)" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){
+    UIAlertController *a=[UIAlertController alertControllerWithTitle:@"Profils FPS" message:@"Choisis un profil prêt à jouer. Ton HUD et tes boutons restent inchangés. Sauvegarde tes réglages si tu veux les retrouver." preferredStyle:UIAlertControllerStyleAlert];
+    [a addAction:[UIAlertAction actionWithTitle:@"FPS Stable (conseillé)" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){
         [self applyFPSValues:[self stableFPSPreset] replace:NO];
     }]];
-    [a addAction:[UIAlertAction actionWithTitle:@"Apply Fast / responsive" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){
+    [a addAction:[UIAlertAction actionWithTitle:@"Rapide / réactif" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){
         NSMutableDictionary *p=[[self stableFPSPreset] mutableCopy];
         [p addEntriesFromDictionary:@{@"TouchAimH":@40,@"TouchAimV":@28,@"TouchAimSmooth":@10,@"TouchAimTurnDose":@95,@"TouchAimTurnThreshold":@300,@"TouchFPSAdaptive":@30,@"TouchFPSFireSmooth":@25,@"TouchFPSFireTurn":@20,@"TouchAimFireGain":@100}];
         [self applyFPSValues:p replace:NO];
     }]];
-    [a addAction:[UIAlertAction actionWithTitle:@"Apply Smooth / precision" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){
+    [a addAction:[UIAlertAction actionWithTitle:@"Doux / précis" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){
         NSMutableDictionary *p=[[self stableFPSPreset] mutableCopy];
         [p addEntriesFromDictionary:@{@"TouchAimH":@22,@"TouchAimV":@16,@"TouchAimSmooth":@40,@"TouchAimTurnDose":@60,@"TouchAimTurnThreshold":@500,@"TouchFPSAdaptive":@85,@"TouchFPSFireSmooth":@50,@"TouchFPSFireTurn":@0,@"TouchAimFireGain":@75}];
         [self applyFPSValues:p replace:NO];
     }]];
-    [a addAction:[UIAlertAction actionWithTitle:@"Local profile slots" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){
+    [a addAction:[UIAlertAction actionWithTitle:@"Sauvegarder ou charger un profil" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(0.35*NSEC_PER_SEC)),dispatch_get_main_queue(),^{ [self showLocalFPSProfiles]; });
     }]];
-    [a addAction:[UIAlertAction actionWithTitle:@"Copy tuning JSON" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){
+    if (self.advanced) {
+    [a addAction:[UIAlertAction actionWithTitle:@"Copier les réglages (JSON)" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){
         NSData *data=[NSJSONSerialization dataWithJSONObject:@{@"version":@1,@"settings":[self fpsSnapshot]} options:NSJSONWritingPrettyPrinted error:nil];
         if (data) UIPasteboard.generalPasteboard.string=[[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
     }]];
-    [a addAction:[UIAlertAction actionWithTitle:@"Import tuning JSON from clipboard" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){
+    [a addAction:[UIAlertAction actionWithTitle:@"Importer les réglages (JSON)" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){
         NSString *raw=UIPasteboard.generalPasteboard.string;
         NSData *data=[raw dataUsingEncoding:NSUTF8StringEncoding];
         id obj=(data.length>0 && data.length<65536)?[NSJSONSerialization JSONObjectWithData:data options:0 error:nil]:nil;
@@ -300,22 +358,23 @@
             [self presentViewController:confirm animated:YES completion:nil];
         });
     }]];
-    [a addAction:[UIAlertAction actionWithTitle:@"Close" style:UIAlertActionStyleCancel handler:nil]];
+    }
+    [a addAction:[UIAlertAction actionWithTitle:@"Fermer" style:UIAlertActionStyleCancel handler:nil]];
     [self presentViewController:a animated:YES completion:nil];
 }
 - (void)showLocalFPSProfiles {
     NSUserDefaults *d=NSUserDefaults.standardUserDefaults;
     NSArray *hudKeys=@[@"MoonlightTouchHUD1",@"MoonlightTouchPadBindings1"];
-    UIAlertController *a=[UIAlertController alertControllerWithTitle:@"Local controller profiles" message:@"Each slot stores controller tuning, HUD layout and button bindings. Loading replaces those settings. MNK is never changed." preferredStyle:UIAlertControllerStyleAlert];
+    UIAlertController *a=[UIAlertController alertControllerWithTitle:@"Profils enregistrés" message:@"Chaque emplacement conserve les réglages, le HUD et les boutons de la manette. Charger remplace ces réglages. Le mode clavier/souris ne change pas." preferredStyle:UIAlertControllerStyleAlert];
     for (NSUInteger i=1;i<=3;i++) {
         NSString *key=[NSString stringWithFormat:@"TouchFPSProfile%lu",(unsigned long)i];
         NSDictionary *saved=[d dictionaryForKey:key];
-        [a addAction:[UIAlertAction actionWithTitle:[NSString stringWithFormat:@"Save slot %lu%@",(unsigned long)i,saved?@" (overwrite)":@""] style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){
+        [a addAction:[UIAlertAction actionWithTitle:[NSString stringWithFormat:@"Sauvegarder %lu%@",(unsigned long)i,saved?@" (remplacer)":@""] style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){
             NSMutableDictionary *hud=[NSMutableDictionary dictionary];
             for (NSString *k in hudKeys) if ([d objectForKey:k]) hud[k]=[d objectForKey:k];
             [d setObject:@{@"settings":[self fpsSnapshot],@"hud":hud} forKey:key];
         }]];
-        if (saved) [a addAction:[UIAlertAction actionWithTitle:[NSString stringWithFormat:@"Load slot %lu",(unsigned long)i] style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){
+        if (saved) [a addAction:[UIAlertAction actionWithTitle:[NSString stringWithFormat:@"Charger %lu",(unsigned long)i] style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){
             for (NSString *k in hudKeys) {
                 id v=saved[@"hud"][k]; if ([v isKindOfClass:NSDictionary.class]) [d setObject:v forKey:k]; else [d removeObjectForKey:k];
             }
@@ -327,16 +386,21 @@
 }
 
 - (void)resetTuning {
-    UIAlertController *a=[UIAlertController alertControllerWithTitle:@"Reset settings?" message:@"Restore defaults for this page." preferredStyle:UIAlertControllerStyleAlert];
-    [a addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
-    [a addAction:[UIAlertAction actionWithTitle:@"Reset" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action){
+    UIAlertController *a=[UIAlertController alertControllerWithTitle:@"Réinitialiser ?" message:self.advanced?@"Rétablir tous les réglages de cette page, y compris les options avancées.":@"Rétablir uniquement les réglages visibles aux valeurs FPS Stable. Ton HUD et tes autres options restent inchangés." preferredStyle:UIAlertControllerStyleAlert];
+    [a addAction:[UIAlertAction actionWithTitle:@"Annuler" style:UIAlertActionStyleCancel handler:nil]];
+    [a addAction:[UIAlertAction actionWithTitle:@"Réinitialiser" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action){
         NSUserDefaults *d=NSUserDefaults.standardUserDefaults;
-        for (NSDictionary *group in self.groups) for (NSArray *row in group[@"rows"]) [d removeObjectForKey:row[0]];
-        if (!self.movementOnly) {
-            for (NSString *key in @[@"TouchAimADS",@"TouchAimAccel",@"TouchAimAccelStart",@"TouchAimAccelEnd",@"TouchAimADSAccel",@"TouchFPSAimOnTrigger"]) [d removeObjectForKey:key];
+        if (self.advanced) {
+            for (NSDictionary *group in self.groups) for (NSArray *row in group[@"rows"]) [d removeObjectForKey:row[0]];
+            if (!self.movementOnly) for (NSString *key in @[@"TouchAimADS",@"TouchAimAccel",@"TouchAimAccelStart",@"TouchAimAccelEnd",@"TouchAimADSAccel",@"TouchFPSAimOnTrigger"]) [d removeObjectForKey:key];
+        } else {
+            NSDictionary *preset=[self stableFPSPreset];
+            NSMutableDictionary *values=[NSMutableDictionary dictionary];
+            for (NSDictionary *group in self.groups) for (NSArray *row in group[@"rows"]) values[row[0]]=preset[row[0]] ?: row[2];
+            [self applyFPSValues:values replace:NO];
+            return;
         }
-        self.groups=self.movementOnly ? [self movementGroups] : [self aimGroups];
-        [self.tableView reloadData];
+        [self reloadFPSPage];
     }]];
     [self presentViewController:a animated:YES completion:nil];
 }
@@ -406,6 +470,71 @@
     }; });
     return help[key] ?: @"Adjust to your preference.";
 }
+- (UITableViewCell *)simpleCellForRow:(NSArray *)row value:(double)value {
+    UITableViewCell *cell=[[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
+    cell.selectionStyle=UITableViewCellSelectionStyleNone;
+    BOOL isSwitch=[row[5] isEqualToString:@"switch"];
+    UILabel *name=[[UILabel alloc] init]; name.text=row[1]; name.numberOfLines=0; name.font=[UIFont preferredFontForTextStyle:UIFontTextStyleBody];
+    UILabel *help=[[UILabel alloc] init]; help.text=row[6]; help.numberOfLines=0; help.font=[UIFont preferredFontForTextStyle:UIFontTextStyleFootnote];
+    if (@available(iOS 13.0,*)) help.textColor=UIColor.secondaryLabelColor; else help.textColor=UIColor.grayColor;
+    UIStackView *header=[[UIStackView alloc] init]; header.axis=UILayoutConstraintAxisHorizontal; header.alignment=UIStackViewAlignmentCenter; header.spacing=10;
+    [header addArrangedSubview:name];
+    UIStackView *stack=[[UIStackView alloc] init]; stack.axis=UILayoutConstraintAxisVertical; stack.spacing=6;
+    [stack addArrangedSubview:header];
+    if (isSwitch) {
+        UISwitch *toggle=[[UISwitch alloc] init]; toggle.on=value>0;
+        toggle.accessibilityIdentifier=row[0]; toggle.accessibilityLabel=row[1];
+        [toggle addTarget:self action:@selector(toggleChanged:) forControlEvents:UIControlEventValueChanged];
+        [header addArrangedSubview:toggle];
+        [toggle setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
+    } else {
+        UILabel *number=[[UILabel alloc] init]; number.tag=5721;
+        number.text=[NSString stringWithFormat:@"%.0f %@",value,row[5]];
+        number.font=[UIFont monospacedDigitSystemFontOfSize:15 weight:UIFontWeightMedium];
+        [number setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
+        [header addArrangedSubview:number];
+        UISlider *slider=[[UISlider alloc] init];
+        slider.minimumValue=[row[3] floatValue]; slider.maximumValue=[row[4] floatValue]; slider.value=value;
+        slider.accessibilityIdentifier=row[0]; slider.accessibilityLabel=row[1]; slider.accessibilityValue=number.text;
+        [slider addTarget:self action:@selector(simpleSliderChanged:) forControlEvents:UIControlEventValueChanged];
+        [slider addTarget:self action:@selector(simpleSliderFinished:) forControlEvents:UIControlEventTouchUpInside|UIControlEventTouchUpOutside|UIControlEventTouchCancel];
+        [stack addArrangedSubview:slider];
+    }
+    [stack addArrangedSubview:help];
+    stack.translatesAutoresizingMaskIntoConstraints=NO; [cell.contentView addSubview:stack];
+    UILayoutGuide *m=cell.contentView.layoutMarginsGuide;
+    [NSLayoutConstraint activateConstraints:@[
+        [stack.leadingAnchor constraintEqualToAnchor:m.leadingAnchor],
+        [stack.trailingAnchor constraintEqualToAnchor:m.trailingAnchor],
+        [stack.topAnchor constraintEqualToAnchor:m.topAnchor constant:3],
+        [stack.bottomAnchor constraintEqualToAnchor:m.bottomAnchor constant:-3]
+    ]];
+    return cell;
+}
+- (void)simpleSliderChanged:(UISlider *)slider {
+    NSString *key=slider.accessibilityIdentifier;
+    if (!key) return;
+    double n=round(slider.value);
+    NSUserDefaults *d=NSUserDefaults.standardUserDefaults;
+    if ([key isEqualToString:@"TouchMoveDeadZone"]) {
+        double sat=[d objectForKey:@"TouchMoveSaturation"]?[d doubleForKey:@"TouchMoveSaturation"]:55;
+        n=fmin(n,sat-1); slider.value=n;
+    }
+    [d setDouble:n forKey:key];
+    if ([key isEqualToString:@"TouchMoveSaturation"]) {
+        double dead=[d objectForKey:@"TouchMoveDeadZone"]?[d doubleForKey:@"TouchMoveDeadZone"]:5;
+        if (dead>=n) [d setDouble:n-1 forKey:@"TouchMoveDeadZone"];
+    }
+    UILabel *label=(UILabel *)[slider.superview viewWithTag:5721];
+    NSString *formatted=[NSString stringWithFormat:@"%.0f %%",n];
+    label.text=formatted; slider.accessibilityValue=formatted;
+}
+- (void)simpleSliderFinished:(UISlider *)slider {
+    // Refresh dependent ADS defaults and movement bounds after the gesture,
+    // never while the finger is dragging the slider.
+    self.groups=[self visibleGroups]; [self.tableView reloadData];
+}
+
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return self.groups.count; }
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section { return [self.groups[section][@"rows"] count]; }
 - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section { return self.groups[section][@"title"]; }
@@ -415,6 +544,7 @@
     NSUserDefaults *d=NSUserDefaults.standardUserDefaults;
     double value=[d objectForKey:row[0]]?[d doubleForKey:row[0]]:[row[2] doubleValue];
     value=fmax([row[3] doubleValue],fmin([row[4] doubleValue],value));
+    if (!self.advanced && row.count>6) return [self simpleCellForRow:row value:value];
     UITableViewCell *cell=[[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:nil];
     BOOL isSwitch=[row[5] isEqualToString:@"switch"];
     cell.textLabel.text=isSwitch?row[1]:[NSString stringWithFormat:@"%@   •   %g%@",row[1],value,row[5]];
@@ -434,6 +564,7 @@
 - (void)toggleChanged:(UISwitch *)toggle { [NSUserDefaults.standardUserDefaults setBool:toggle.on forKey:toggle.accessibilityIdentifier]; }
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
+    if (!self.advanced) return;
     NSArray *row=self.groups[indexPath.section][@"rows"][indexPath.row];
     if ([row[5] isEqualToString:@"switch"]) return;
     NSUserDefaults *d=NSUserDefaults.standardUserDefaults;
@@ -441,7 +572,7 @@
     UIAlertController *a=[UIAlertController alertControllerWithTitle:row[1] message:[NSString stringWithFormat:@"%@\n\nRange: %@ to %@%@. Default: %@%@",[self explanationForKey:row[0]],row[3],row[4],row[5],row[2],row[5]] preferredStyle:UIAlertControllerStyleAlert];
     [a addTextFieldWithConfigurationHandler:^(UITextField *field){ field.keyboardType=UIKeyboardTypeNumbersAndPunctuation; field.text=[NSString stringWithFormat:@"%g",value]; }];
     [a addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
-    [a addAction:[UIAlertAction actionWithTitle:@"Default" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){ [d removeObjectForKey:row[0]]; self.groups=self.movementOnly?[self movementGroups]:[self aimGroups]; [self.tableView reloadData]; }]];
+    [a addAction:[UIAlertAction actionWithTitle:@"Default" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){ [d removeObjectForKey:row[0]]; self.groups=[self visibleGroups]; [self.tableView reloadData]; }]];
     __weak UIAlertController *weakAlert=a;
     [a addAction:[UIAlertAction actionWithTitle:@"Save" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){
         NSString *s=[weakAlert.textFields.firstObject.text stringByReplacingOccurrencesOfString:@"," withString:@"."];
@@ -453,7 +584,7 @@
                 double sat=[d objectForKey:@"TouchMoveSaturation"]?[d doubleForKey:@"TouchMoveSaturation"]:55;
                 if (dead>=sat) [d setDouble:sat-1 forKey:@"TouchMoveDeadZone"];
             }
-            self.groups=self.movementOnly?[self movementGroups]:[self aimGroups];
+            self.groups=[self visibleGroups];
             [self.tableView reloadData];
         }
     }]];
@@ -926,10 +1057,10 @@
     if (full) [menu addAction:[UIAlertAction actionWithTitle:@"Controller Bindings" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(0.4*NSEC_PER_SEC)),dispatch_get_main_queue(),^{ [self showMNKBindingsPage:0]; });
     }]];
-    [menu addAction:[UIAlertAction actionWithTitle:@"Touch Aim Settings" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){
+    [menu addAction:[UIAlertAction actionWithTitle:@"Sensibilité FPS" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.4*NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ [self showTouchAimSettings]; });
     }]];
-    [menu addAction:[UIAlertAction actionWithTitle:@"Movement Settings" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+    [menu addAction:[UIAlertAction actionWithTitle:@"Déplacement manette" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.4*NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ [self showMovementSettings]; });
     }]];
     }
