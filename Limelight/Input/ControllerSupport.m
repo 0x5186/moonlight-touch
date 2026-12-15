@@ -13,6 +13,8 @@
 
 #import "DataManager.h"
 #include "Limelight.h"
+#import <QuartzCore/QuartzCore.h>
+#include "TouchPatternMath.h"
 
 @import GameController;
 @import AudioToolbox;
@@ -38,6 +40,13 @@ static const double MOUSE_SPEED_DIVISOR = 1.25;
     
     OnScreenControls *_osc;
     Controller *_oscController;
+    NSTimer *_touchPatternTimer;
+    CFTimeInterval _touchPatternStart;
+    BOOL _touchPatternAvailable;
+    BOOL _touchPatternConnected;
+    NSInteger _touchRightPattern;
+    BOOL _touchLeftPatternEnabled;
+    NSInteger _touchPatternStrength;
     
 #define EMULATING_SELECT     0x1
 #define EMULATING_SPECIAL    0x2
@@ -321,8 +330,64 @@ static const double MOUSE_SPEED_DIVISOR = 1.25;
     return (_multiController ? _controllerNumbers : 1) | (_oscEnabled ? 1 : 0);
 }
 
+-(NSInteger) touchRightPattern { return _touchRightPattern; }
+-(BOOL) touchLeftPatternEnabled { return _touchLeftPatternEnabled; }
+-(NSInteger) touchPatternStrength { return _touchPatternStrength; }
+
+-(BOOL) touchPatternShouldRun {
+    return _touchPatternConnected && _touchPatternAvailable &&
+           _controllerNumbers==0 && !_oscController.mergedWithController &&
+           (_touchRightPattern || _touchLeftPatternEnabled) &&
+           (_oscController.lastLeftTrigger || _oscController.lastRightTrigger);
+}
+
+-(void) stopTouchPatternTimer {
+    [_touchPatternTimer invalidate];
+    _touchPatternTimer=nil;
+    _touchPatternStart=0;
+}
+
+-(void) refreshTouchPatternTimer {
+    if (![self touchPatternShouldRun]) {
+        [self stopTouchPatternTimer];
+        return;
+    }
+    if (_touchPatternTimer.isValid) return;
+    _touchPatternStart=CACurrentMediaTime();
+    __weak ControllerSupport *weakSelf=self;
+    _touchPatternTimer=[NSTimer timerWithTimeInterval:1.0/60.0 repeats:YES block:^(NSTimer *timer) {
+        ControllerSupport *strongSelf=weakSelf;
+        if (!strongSelf) { [timer invalidate]; return; }
+        if (timer!=strongSelf->_touchPatternTimer) { [timer invalidate]; return; }
+        // updateFinished refreshes eligibility before sending. If the
+        // trigger was released or the device changed, it sends raw axes.
+        [strongSelf updateFinished:strongSelf->_oscController];
+    }];
+    [[NSRunLoop mainRunLoop] addTimer:_touchPatternTimer forMode:NSRunLoopCommonModes];
+}
+
+-(void) configureTouchPatternsRight:(NSInteger)right left:(BOOL)left strength:(NSInteger)strength {
+    BOOL wasActive=_touchPatternTimer.isValid;
+    _touchRightPattern=MAX(0,MIN(3,right));
+    _touchLeftPatternEnabled=left;
+    _touchPatternStrength=MAX(1,MIN(20,strength));
+    [self refreshTouchPatternTimer];
+    if (wasActive && _touchPatternConnected) [self updateFinished:_oscController];
+}
+
+-(void) setTouchPatternAvailable:(BOOL)available {
+#if TARGET_OS_TV
+    available=NO;
+#endif
+    BOOL wasActive=_touchPatternTimer.isValid;
+    _touchPatternAvailable=available;
+    [self refreshTouchPatternTimer];
+    if (wasActive && !available && _touchPatternConnected) [self updateFinished:_oscController];
+}
+
 -(void) updateFinished:(Controller*)controller
 {
+    if (controller==_oscController && NSThread.isMainThread) [self refreshTouchPatternTimer];
     BOOL exitRequested = NO;
     
     [_controllerStreamLock lock];
@@ -354,6 +419,17 @@ static const double MOUSE_SPEED_DIVISOR = 1.25;
                 rightStickY = MAX_MAGNITUDE(rightStickY, controller.mergedWithController.lastRightStickY);
             }
             
+            // The synthetic layer is applied only to the outgoing HUD
+            // packet. Controller state, physical devices, and MNK are untouched.
+            if (controller==_oscController && NSThread.isMainThread &&
+                _touchPatternTimer.isValid && [self touchPatternShouldRun]) {
+                TouchPatternAxes axes={leftStickX,leftStickY,rightStickX,rightStickY};
+                axes=TouchPatternApply(axes,(int)_touchRightPattern,_touchLeftPatternEnabled,
+                                       _touchPatternStrength/100.0,
+                                       CACurrentMediaTime()-_touchPatternStart);
+                leftStickX=axes.lx; leftStickY=axes.ly;
+                rightStickX=axes.rx; rightStickY=axes.ry;
+            }
             // Player 1 is always present for OSC
             LiSendMultiControllerEvent(_multiController ? controller.playerIndex : 0, [self getActiveGamepadMask],
                                        buttonFlags, leftTrigger, rightTrigger,
@@ -606,22 +682,19 @@ static const double MOUSE_SPEED_DIVISOR = 1.25;
                 capabilities |= LI_CCAP_BATTERY_STATE;
             }
         }
-        else {
-            // This is a virtual controller corresponding to our OSC
-
-            // TODO: Support various layouts and button labels on the OSC
-            type = LI_CTYPE_XBOX;
-            capabilities = 0;
-            supportedButtonFlags =
-                PLAY_FLAG | BACK_FLAG | UP_FLAG | DOWN_FLAG | LEFT_FLAG | RIGHT_FLAG |
-                LB_FLAG | RB_FLAG | LS_CLK_FLAG | RS_CLK_FLAG | A_FLAG | B_FLAG | X_FLAG | Y_FLAG;
-        }
+    }
+    else {
+        type = LI_CTYPE_XBOX;
+        capabilities = 0;
+        supportedButtonFlags =
+            PLAY_FLAG | BACK_FLAG | UP_FLAG | DOWN_FLAG | LEFT_FLAG | RIGHT_FLAG |
+            LB_FLAG | RB_FLAG | LS_CLK_FLAG | RS_CLK_FLAG | A_FLAG | B_FLAG | X_FLAG | Y_FLAG;
     }
 
     // Report the new controller to the host
     // NB: This will fail if the connection hasn't been fully established yet
     // and we will try again later.
-    if (LiSendControllerArrivalEvent(controller.playerIndex,
+    if (LiSendControllerArrivalEvent(_multiController ? limeController.playerIndex : 0,
                                      [self getActiveGamepadMask],
                                      type,
                                      supportedButtonFlags,
@@ -1086,6 +1159,7 @@ static const double MOUSE_SPEED_DIVISOR = 1.25;
 
     _oscController = [[Controller alloc] init];
     _oscController.playerIndex = 0;
+    _touchPatternStrength=5; // both features are off at session start
 
     DataManager* dataMan = [[DataManager alloc] init];
     _oscEnabled = (OnScreenControlsLevel)[[dataMan getSettings].onscreenControls integerValue] != OnScreenControlsLevelOff;
@@ -1225,6 +1299,7 @@ static const double MOUSE_SPEED_DIVISOR = 1.25;
 
 -(void) connectionEstablished
 {
+    _touchPatternConnected=YES;
     for (Controller* controller in [_controllers allValues]) {
         // Report the controller arrival to the host if we haven't done so yet
         [self reportControllerArrival:controller];
@@ -1233,6 +1308,8 @@ static const double MOUSE_SPEED_DIVISOR = 1.25;
 
 -(void) cleanup
 {
+    _touchPatternConnected=NO;
+    [self stopTouchPatternTimer];
     [[NSNotificationCenter defaultCenter] removeObserver:_controllerConnectObserver];
     [[NSNotificationCenter defaultCenter] removeObserver:_controllerDisconnectObserver];
     [[NSNotificationCenter defaultCenter] removeObserver:_mouseConnectObserver];

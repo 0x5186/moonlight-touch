@@ -535,6 +535,45 @@
     [self presentViewController:a animated:YES completion:nil];
 }
 
+- (void)showTouchPatternSettings {
+    if ([_streamView isMNKMode] || [_streamView getCurrentOscState]!=OnScreenControlsLevelFull) return;
+    ControllerSupport *support=_controllerSupport;
+    NSArray *names=@[@"Désactivé",@"Cercle",@"Losange",@"Va-et-vient"];
+    NSInteger right=support.touchRightPattern;
+    BOOL left=support.touchLeftPatternEnabled;
+    NSInteger strength=support.touchPatternStrength;
+    NSString *message=[NSString stringWithFormat:@"Entrées automatiques expérimentales. À utiliser uniquement dans un jeu qui les autorise. Actives avec LT ou RT, désactivées à chaque nouvelle session.\n\nStick droit : %@\nStick gauche : %@\nIntensité : %ld %%",names[right],left?@"Activé":@"Désactivé",(long)strength];
+    UIAlertController *a=[UIAlertController alertControllerWithTitle:@"Assistances tactiles (exp.)" message:message preferredStyle:UIAlertControllerStyleAlert];
+    for (NSInteger i=0;i<names.count;i++) {
+        NSString *title=[NSString stringWithFormat:@"Droit : %@%@",names[i],right==i?@" ✓":@""];
+        [a addAction:[UIAlertAction actionWithTitle:title style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){
+            [support configureTouchPatternsRight:i left:left strength:strength];
+        }]];
+    }
+    [a addAction:[UIAlertAction actionWithTitle:left?@"Désactiver les impulsions gauche":@"Activer les impulsions gauche" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){
+        [support configureTouchPatternsRight:right left:!left strength:strength];
+    }]];
+    [a addAction:[UIAlertAction actionWithTitle:@"Intensité (1–20 %)" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(0.35*NSEC_PER_SEC)),dispatch_get_main_queue(),^{
+            UIAlertController *b=[UIAlertController alertControllerWithTitle:@"Intensité" message:@"Pourcentage de l'amplitude du stick. Le réglage agit sur les deux motifs." preferredStyle:UIAlertControllerStyleAlert];
+            [b addTextFieldWithConfigurationHandler:^(UITextField *field){ field.keyboardType=UIKeyboardTypeNumberPad; field.text=[NSString stringWithFormat:@"%ld",(long)strength]; }];
+            [b addAction:[UIAlertAction actionWithTitle:@"Annuler" style:UIAlertActionStyleCancel handler:nil]];
+            __weak UIAlertController *weakAlert=b;
+            [b addAction:[UIAlertAction actionWithTitle:@"Enregistrer" style:UIAlertActionStyleDefault handler:^(UIAlertAction *save){
+                NSString *raw=weakAlert.textFields.firstObject.text ?: @"";
+                NSScanner *scanner=[NSScanner scannerWithString:raw]; NSInteger n=0;
+                if ([scanner scanInteger:&n] && scanner.isAtEnd) [support configureTouchPatternsRight:right left:left strength:n];
+            }]];
+            [self presentViewController:b animated:YES completion:nil];
+        });
+    }]];
+    [a addAction:[UIAlertAction actionWithTitle:@"Tout désactiver" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action){
+        [support configureTouchPatternsRight:0 left:NO strength:strength];
+    }]];
+    [a addAction:[UIAlertAction actionWithTitle:@"Fermer" style:UIAlertActionStyleCancel handler:nil]];
+    [self presentViewController:a animated:YES completion:nil];
+}
+
 - (void)showTouchAimSettings {
     NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
     UIAlertController *a = [UIAlertController alertControllerWithTitle:@"Touch Aim" message:@"Select a mode or adjust sensitivity (0–100)." preferredStyle:UIAlertControllerStyleAlert];
@@ -676,6 +715,12 @@
             [NSUserDefaults.standardUserDefaults setBool:!azerty forKey:@"MoonlightMNKAzerty"];
         }]];
     } else {
+    if (full) {
+        BOOL active=_controllerSupport.touchRightPattern || _controllerSupport.touchLeftPatternEnabled;
+        [menu addAction:[UIAlertAction actionWithTitle:active?@"Assistances tactiles (ACTIVES)":@"Assistances tactiles (exp.)" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(0.4*NSEC_PER_SEC)),dispatch_get_main_queue(),^{ [self showTouchPatternSettings]; });
+        }]];
+    }
     [menu addAction:[UIAlertAction actionWithTitle:@"Touch Aim Settings" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.4*NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ [self showTouchAimSettings]; });
     }]];
@@ -716,6 +761,7 @@
 
 - (void)connectionTerminated:(int)errorCode {
     Log(LOG_I, @"Connection terminated: %d", errorCode);
+    dispatch_async(dispatch_get_main_queue(), ^{ [self->_controllerSupport setTouchPatternAvailable:NO]; [self->_streamView releaseTouchInputs]; });
     
     unsigned int portFlags = LiGetPortFlagsFromTerminationErrorCode(errorCode);
     unsigned int portTestResults = LiTestClientConnectivity(CONN_TEST_SERVER, 443, portFlags);

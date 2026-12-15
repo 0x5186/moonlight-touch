@@ -1,0 +1,50 @@
+#ifndef MOONLIGHT_TOUCH_PATTERN_MATH_H
+#define MOONLIGHT_TOUCH_PATTERN_MATH_H
+#include <math.h>
+#include <stdbool.h>
+#include <stdint.h>
+
+// Explicit, opt-in controller input experiment. No target information,
+// game memory access, network inspection, or automatic fire.
+typedef struct {
+    int16_t lx, ly, rx, ry;
+} TouchPatternAxes;
+
+static inline double TouchPatternUnit(double x) {
+    return fmax(-1.0, fmin(1.0, x));
+}
+
+static inline TouchPatternAxes TouchPatternApply(
+    TouchPatternAxes manual, int rightMode, bool leftEnabled,
+    double strength, double elapsed)
+{
+    if ((!rightMode && !leftEnabled) || !isfinite(elapsed) ||
+        !isfinite(strength) || strength <= 0.0) return manual;
+    double amplitude = fmin(0.20, strength);
+    double angle = 6.283185307179586 * 2.0 * fmax(0.0, elapsed);
+    double x = cos(angle), y = sin(angle);
+    // Keep manual direction and strength dominant. Fade the synthetic
+    // component to zero as the user approaches full stick deflection.
+    double mx = manual.rx / 32767.0, my = manual.ry / 32767.0;
+    double r = fmin(1.0, hypot(mx, my));
+    double a = amplitude * (1.0 - r);
+    if (rightMode == 2) {
+        double n = fabs(x) + fabs(y);
+        x /= n; y /= n;
+    } else if (rightMode == 3) {
+        x = y; y = 0.0;
+    }
+    if (rightMode >= 1 && rightMode <= 3) {
+        manual.rx = (int16_t)lround(32767.0 * TouchPatternUnit(mx + a * x));
+        manual.ry = (int16_t)lround(32767.0 * TouchPatternUnit(my + a * y));
+    }
+    if (leftEnabled) {
+        double lx = manual.lx / 32767.0, ly = manual.ly / 32767.0;
+        double l = fmin(1.0, hypot(lx, ly));
+        // Alternate lateral motion with a short neutral segment.
+        double pulse = fabs(sin(angle)) >= 0.5 ? sin(angle) : 0.0;
+        manual.lx = (int16_t)lround(32767.0 * TouchPatternUnit(lx + amplitude * (1.0-l) * pulse));
+    }
+    return manual;
+}
+#endif

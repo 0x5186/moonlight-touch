@@ -28,6 +28,13 @@
 -(void) cleanup;
 -(Controller*) getOscController;
 
+// Session-only, explicit virtual HUD input experiment.
+@property (nonatomic, readonly) NSInteger touchRightPattern;
+@property (nonatomic, readonly) BOOL touchLeftPatternEnabled;
+@property (nonatomic, readonly) NSInteger touchPatternStrength;
+-(void) configureTouchPatternsRight:(NSInteger)right left:(BOOL)left strength:(NSInteger)strength;
+-(void) setTouchPatternAvailable:(BOOL)available;
+
 -(void) updateLeftStick:(Controller*)controller x:(short)x y:(short)y;
 -(void) updateRightStick:(Controller*)controller x:(short)x y:(short)y;
 

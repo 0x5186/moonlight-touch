@@ -12,6 +12,7 @@
 #import "Controller.h"
 #include "Limelight.h"
 #include <math.h>
+#include <TargetConditionals.h>
 
 #define UPDATE_BUTTON(x, y) (buttonFlags = \
 (y) ? (buttonFlags | (x)) : (buttonFlags & ~(x)))
@@ -98,8 +99,10 @@
     UIView *_hudEditor;
     NSMutableDictionary *_hudDraft;
     NSString *_hudSelected;
+#if !TARGET_OS_TV
     UISlider *_hudSize;
     UISlider *_hudOpacity;
+#endif
     NSMutableDictionary *_hudPreviews;
     BOOL _mnkMode;
     NSMapTable<UITouch *, NSArray<NSNumber *> *> *_mnkButtons;
@@ -207,12 +210,12 @@ static float L3_Y;
 
 - (void) show {
     _visible = YES;
-        
+    [_controllerSupport setTouchPatternAvailable:_level==OnScreenControlsLevelFull && !_mnkMode];
     [self updateControls];
 }
 
 - (void) setLevel:(OnScreenControlsLevel)level {
-    if (_level != level && _mnkMode) {
+    if (_level != level && (_mnkMode || _level==OnScreenControlsLevelFull)) {
         [self releaseTouchInputs];
         if (level != OnScreenControlsLevelFull) {
             [self hudCancel];
@@ -220,6 +223,7 @@ static float L3_Y;
         }
     }
     _level = level;
+    [_controllerSupport setTouchPatternAvailable:_visible && _level==OnScreenControlsLevelFull && !_mnkMode];
     
     // Only update controls if we're showing, otherwise
     // show will do it for us.
@@ -268,6 +272,7 @@ static float L3_Y;
     }
     [CATransaction commit];
 }
+#if !TARGET_OS_TV
 - (void)beginHUDEditing {
     if (_hudEditor || _level != OnScreenControlsLevelFull) return;
     [self releaseTouchInputs];
@@ -319,6 +324,10 @@ static float L3_Y;
 - (void)hudCancel { [_hudEditor removeFromSuperview]; _hudEditor=nil; _hudDraft=nil; _hudPreviews=nil; _hudSelected=nil; }
 - (void)hudSave { [[NSUserDefaults standardUserDefaults] setObject:_hudDraft forKey:[self hudLayoutKey]]; [self hudCancel]; [self updateControls]; }
 - (void)hudReset { [[NSUserDefaults standardUserDefaults] removeObjectForKey:[self hudLayoutKey]]; [self hudCancel]; [self updateControls]; [self beginHUDEditing]; }
+#else
+- (void)beginHUDEditing {}
+- (void)hudCancel {}
+#endif
 
 - (void) updateControls {
     [self clearMNKLabels];
@@ -869,6 +878,7 @@ static float L3_Y;
     [self releaseTouchInputs];
     [self hudCancel];
     _mnkMode=enabled;
+    [_controllerSupport setTouchPatternAvailable:_visible && _level==OnScreenControlsLevelFull && !_mnkMode];
     if (_visible) [self updateControls];
 }
 - (char)mnkModifiers {
