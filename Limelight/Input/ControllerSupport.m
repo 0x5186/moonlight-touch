@@ -337,8 +337,8 @@ static const double MOUSE_SPEED_DIVISOR = 1.25;
 -(BOOL) touchPatternShouldRun {
     return _touchPatternConnected && _touchPatternAvailable &&
            _controllerNumbers==0 && !_oscController.mergedWithController &&
-           (_touchRightPattern || _touchLeftPatternEnabled) &&
-           (_oscController.lastLeftTrigger || _oscController.lastRightTrigger);
+           (_touchLeftPatternEnabled ||
+            (_touchRightPattern && (_oscController.lastLeftTrigger || _oscController.lastRightTrigger)));
 }
 
 -(void) stopTouchPatternTimer {
@@ -359,8 +359,8 @@ static const double MOUSE_SPEED_DIVISOR = 1.25;
         ControllerSupport *strongSelf=weakSelf;
         if (!strongSelf) { [timer invalidate]; return; }
         if (timer!=strongSelf->_touchPatternTimer) { [timer invalidate]; return; }
-        // updateFinished refreshes eligibility before sending. If the
-        // trigger was released or the device changed, it sends raw axes.
+        // Left-stick mode runs independently of triggers. Right-stick
+        // mode is still trigger-gated at packet construction.
         [strongSelf updateFinished:strongSelf->_oscController];
     }];
     [[NSRunLoop mainRunLoop] addTimer:_touchPatternTimer forMode:NSRunLoopCommonModes];
@@ -372,7 +372,7 @@ static const double MOUSE_SPEED_DIVISOR = 1.25;
     _touchLeftPatternEnabled=left;
     _touchPatternStrength=MAX(1,MIN(20,strength));
     [self refreshTouchPatternTimer];
-    if (wasActive && _touchPatternConnected) [self updateFinished:_oscController];
+    if ((wasActive || _touchPatternTimer.isValid) && _touchPatternConnected) [self updateFinished:_oscController];
 }
 
 -(void) setTouchPatternAvailable:(BOOL)available {
@@ -424,7 +424,8 @@ static const double MOUSE_SPEED_DIVISOR = 1.25;
             if (controller==_oscController && NSThread.isMainThread &&
                 _touchPatternTimer.isValid && [self touchPatternShouldRun]) {
                 TouchPatternAxes axes={leftStickX,leftStickY,rightStickX,rightStickY};
-                axes=TouchPatternApply(axes,(int)_touchRightPattern,_touchLeftPatternEnabled,
+                int rightMode=(leftTrigger || rightTrigger)?(int)_touchRightPattern:0;
+                axes=TouchPatternApply(axes,rightMode,_touchLeftPatternEnabled,
                                        _touchPatternStrength/100.0,
                                        CACurrentMediaTime()-_touchPatternStart);
                 leftStickX=axes.lx; leftStickY=axes.ly;
@@ -1300,6 +1301,7 @@ static const double MOUSE_SPEED_DIVISOR = 1.25;
 -(void) connectionEstablished
 {
     _touchPatternConnected=YES;
+    [self refreshTouchPatternTimer];
     for (Controller* controller in [_controllers allValues]) {
         // Report the controller arrival to the host if we haven't done so yet
         [self reportControllerArrival:controller];

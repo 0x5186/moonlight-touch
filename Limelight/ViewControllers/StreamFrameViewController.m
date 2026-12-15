@@ -446,6 +446,7 @@
 }
 
 - (void) returnToMainFrame {
+    [_controllerSupport setTouchPatternAvailable:NO];
     [_streamView releaseTouchInputs];
     // Reset display mode back to default
     [self updatePreferredDisplayMode:NO];
@@ -458,6 +459,7 @@
 
 // This will fire if the user opens control center or gets a low battery message
 - (void)applicationWillResignActive:(NSNotification *)notification {
+    [_controllerSupport setTouchPatternAvailable:NO];
     [_streamView releaseTouchInputs];
     if (_inactivityTimer != nil) {
         [_inactivityTimer invalidate];
@@ -483,6 +485,10 @@
 }
 
 - (void)applicationDidBecomeActive:(NSNotification *)notification {
+    if (self.view.window && self.navigationController.topViewController==self) {
+        [_controllerSupport setTouchPatternAvailable:![_streamView isMNKMode] &&
+            [_streamView getCurrentOscState]==OnScreenControlsLevelFull];
+    }
     // Stop the background timer, since we're foregrounded again
     if (_inactivityTimer != nil) {
         Log(LOG_I, @"Stopping inactivity timer after becoming active again");
@@ -542,7 +548,7 @@
     NSInteger right=support.touchRightPattern;
     BOOL left=support.touchLeftPatternEnabled;
     NSInteger strength=support.touchPatternStrength;
-    NSString *message=[NSString stringWithFormat:@"Entrées automatiques expérimentales. À utiliser uniquement dans un jeu qui les autorise. Actives avec LT ou RT, désactivées à chaque nouvelle session. Le stick gauche automatique ne remplace jamais un déplacement manuel.\n\nStick droit : %@\nStick gauche : %@\nIntensité : %ld %%",names[right],left?@"Activé":@"Désactivé",(long)strength];
+    NSString *message=[NSString stringWithFormat:@"Entrées automatiques expérimentales. À utiliser uniquement dans un jeu qui les autorise. Stick gauche actif même sans LT ou RT. Stick droit actif avec LT ou RT seulement. Désactivées à chaque nouvelle session. Le déplacement manuel reste prioritaire.\n\nStick droit : %@\nStick gauche : %@\nIntensité : %ld %%",names[right],left?@"Activé":@"Désactivé",(long)strength];
     UIAlertController *a=[UIAlertController alertControllerWithTitle:@"Assistances tactiles (exp.)" message:message preferredStyle:UIAlertControllerStyleAlert];
     for (NSInteger i=0;i<names.count;i++) {
         NSString *title=[NSString stringWithFormat:@"Droit : %@%@",names[i],right==i?@" ✓":@""];
