@@ -32,6 +32,9 @@
 @property (nonatomic, readonly) NSInteger touchRightPattern;
 @property (nonatomic, readonly) BOOL touchLeftPatternEnabled;
 @property (nonatomic, readonly) NSInteger touchPatternStrength;
+@property (nonatomic, readonly) NSInteger touchMovementStrength;
+@property (nonatomic, readonly) NSInteger touchMovementIntervalMs;
+-(void) configureTouchMovementEnabled:(BOOL)enabled strength:(NSInteger)strength intervalMs:(NSInteger)intervalMs;
 -(void) configureTouchPatternsRight:(NSInteger)right left:(BOOL)left strength:(NSInteger)strength;
 -(void) setTouchPatternAvailable:(BOOL)available;
 

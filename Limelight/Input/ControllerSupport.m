@@ -47,6 +47,9 @@ static const double MOUSE_SPEED_DIVISOR = 1.25;
     NSInteger _touchRightPattern;
     BOOL _touchLeftPatternEnabled;
     NSInteger _touchPatternStrength;
+    NSInteger _touchMovementStrength;
+    NSInteger _touchMovementIntervalMs;
+    CFTimeInterval _touchMovementStart;
     
 #define EMULATING_SELECT     0x1
 #define EMULATING_SPECIAL    0x2
@@ -333,6 +336,8 @@ static const double MOUSE_SPEED_DIVISOR = 1.25;
 -(NSInteger) touchRightPattern { return _touchRightPattern; }
 -(BOOL) touchLeftPatternEnabled { return _touchLeftPatternEnabled; }
 -(NSInteger) touchPatternStrength { return _touchPatternStrength; }
+-(NSInteger) touchMovementStrength { return _touchMovementStrength; }
+-(NSInteger) touchMovementIntervalMs { return _touchMovementIntervalMs; }
 
 -(BOOL) touchPatternShouldRun {
     return _touchPatternConnected && _touchPatternAvailable &&
@@ -345,6 +350,7 @@ static const double MOUSE_SPEED_DIVISOR = 1.25;
     [_touchPatternTimer invalidate];
     _touchPatternTimer=nil;
     _touchPatternStart=0;
+    _touchMovementStart=0;
 }
 
 -(void) refreshTouchPatternTimer {
@@ -354,6 +360,7 @@ static const double MOUSE_SPEED_DIVISOR = 1.25;
     }
     if (_touchPatternTimer.isValid) return;
     _touchPatternStart=CACurrentMediaTime();
+    _touchMovementStart=_touchPatternStart;
     __weak ControllerSupport *weakSelf=self;
     _touchPatternTimer=[NSTimer timerWithTimeInterval:1.0/60.0 repeats:YES block:^(NSTimer *timer) {
         ControllerSupport *strongSelf=weakSelf;
@@ -369,10 +376,20 @@ static const double MOUSE_SPEED_DIVISOR = 1.25;
 -(void) configureTouchPatternsRight:(NSInteger)right left:(BOOL)left strength:(NSInteger)strength {
     BOOL wasActive=_touchPatternTimer.isValid;
     _touchRightPattern=MAX(0,MIN(3,right));
+    if (_touchLeftPatternEnabled!=left) _touchMovementStart=CACurrentMediaTime();
     _touchLeftPatternEnabled=left;
     _touchPatternStrength=MAX(1,MIN(20,strength));
     [self refreshTouchPatternTimer];
     if ((wasActive || _touchPatternTimer.isValid) && _touchPatternConnected) [self updateFinished:_oscController];
+}
+
+-(void) configureTouchMovementEnabled:(BOOL)enabled strength:(NSInteger)strength intervalMs:(NSInteger)intervalMs {
+    NSInteger newStrength=MAX(1,MIN(100,strength));
+    NSInteger newInterval=MAX(100,MIN(3000,intervalMs));
+    if (_touchMovementIntervalMs!=newInterval) _touchMovementStart=CACurrentMediaTime();
+    _touchMovementStrength=newStrength;
+    _touchMovementIntervalMs=newInterval;
+    [self configureTouchPatternsRight:_touchRightPattern left:enabled strength:_touchPatternStrength];
 }
 
 -(void) setTouchPatternAvailable:(BOOL)available {
@@ -425,9 +442,13 @@ static const double MOUSE_SPEED_DIVISOR = 1.25;
                 _touchPatternTimer.isValid && [self touchPatternShouldRun]) {
                 TouchPatternAxes axes={leftStickX,leftStickY,rightStickX,rightStickY};
                 int rightMode=(leftTrigger || rightTrigger)?(int)_touchRightPattern:0;
+                CFTimeInterval now=CACurrentMediaTime();
                 axes=TouchPatternApply(axes,rightMode,_touchLeftPatternEnabled,
                                        _touchPatternStrength/100.0,
-                                       CACurrentMediaTime()-_touchPatternStart);
+                                       now-_touchPatternStart,
+                                       _touchMovementStrength/100.0,
+                                       _touchMovementIntervalMs/1000.0,
+                                       now-_touchMovementStart);
                 leftStickX=axes.lx; leftStickY=axes.ly;
                 rightStickX=axes.rx; rightStickY=axes.ry;
             }
@@ -1161,6 +1182,8 @@ static const double MOUSE_SPEED_DIVISOR = 1.25;
     _oscController = [[Controller alloc] init];
     _oscController.playerIndex = 0;
     _touchPatternStrength=5; // both features are off at session start
+    _touchMovementStrength=60;
+    _touchMovementIntervalMs=500;
 
     DataManager* dataMan = [[DataManager alloc] init];
     _oscEnabled = (OnScreenControlsLevel)[[dataMan getSettings].onscreenControls integerValue] != OnScreenControlsLevelOff;

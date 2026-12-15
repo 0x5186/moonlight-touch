@@ -3,8 +3,9 @@
 Available in the in-stream Moonlight menu in full touchscreen controller mode. Both options are off at the start of each streaming session. This is an explicit input automation experiment, only for games that authorize it. It is not a modification of any game's aim-assist algorithm or anti-cheat.
 
 - Right stick: circle, diamond, or alternating horizontal motion.
-- Left stick: alternating lateral pulses without a neutral dwell, only while the real movement stick is centered, independently of LT and RT. Actual movement takes priority. The game may still ignore these values depending on its own dead zone and input logic.
-- One shared intensity percentage (1–20), default 5. Both can run together. Right-stick patterns require LT or RT; left-stick mode does not.
+- Left stick: optional continuous lateral movement, alternating sustained analog deflections without a neutral dwell, while the real movement stick is centered, independently of LT and RT. Actual movement takes priority.
+- The **Déplacement continu** submenu provides an on/off control, independent stick strength (1–100%, default 60%) and duration per direction (100–3000 ms, default 500 ms). These are session settings. Strength is a stick deflection, not a guarantee of in-game speed. The game may ignore inputs below its own dead zone.
+- Right-stick pattern intensity remains independent (1–20%, default 5). Both modes can run together. Right-stick patterns require LT or RT; left-stick mode does not.
 - The layer affects outgoing touchscreen controller packets and does not overwrite the manual stick state. Right-stick patterns fade at large manual deflections; the left-stick pattern yields immediately to any real movement. Releasing both triggers stops only the right-stick pattern. Left-stick mode continues until disabled, a manual movement takes priority, or the session becomes unavailable.
 - No physical controller or keyboard/mouse mode is altered. The timer stops when the gamepad mode is left, the stream ends, the app becomes inactive, or all applicable features are disabled. The left-stick mode continues during in-stream menus while enabled.
 

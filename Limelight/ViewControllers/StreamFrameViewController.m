@@ -541,6 +541,52 @@
     [self presentViewController:a animated:YES completion:nil];
 }
 
+- (void)showTouchMovementPatternSettings {
+    if ([_streamView isMNKMode] || [_streamView getCurrentOscState]!=OnScreenControlsLevelFull) return;
+    ControllerSupport *support=_controllerSupport;
+    BOOL enabled=support.touchLeftPatternEnabled;
+    NSInteger strength=support.touchMovementStrength;
+    NSInteger interval=support.touchMovementIntervalMs;
+    UIAlertController *a=[UIAlertController alertControllerWithTitle:@"Déplacement continu"
+        message:[NSString stringWithFormat:@"État : %@\nVitesse : %ld %%\nIntervalle : %ld ms\n\nAlterne gauche et droite sans pause, même sans LT ou RT. Tes déplacements manuels restent prioritaires. À utiliser uniquement dans un jeu qui autorise ces entrées.",enabled?@"Activé":@"Désactivé",(long)strength,(long)interval]
+        preferredStyle:UIAlertControllerStyleAlert];
+    [a addAction:[UIAlertAction actionWithTitle:enabled?@"Désactiver":@"Activer" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){
+        [support configureTouchMovementEnabled:!enabled strength:strength intervalMs:interval];
+    }]];
+    [a addAction:[UIAlertAction actionWithTitle:@"Intervalle (100–3000 ms)" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(0.35*NSEC_PER_SEC)),dispatch_get_main_queue(),^{
+            UIAlertController *b=[UIAlertController alertControllerWithTitle:@"Intervalle de déplacement"
+                message:@"Durée de chaque déplacement à gauche ou à droite avant le changement de direction. 1000 ms = 1 seconde."
+                preferredStyle:UIAlertControllerStyleAlert];
+            [b addTextFieldWithConfigurationHandler:^(UITextField *field){ field.keyboardType=UIKeyboardTypeNumberPad; field.text=[NSString stringWithFormat:@"%ld",(long)interval]; }];
+            [b addAction:[UIAlertAction actionWithTitle:@"Annuler" style:UIAlertActionStyleCancel handler:nil]];
+            __weak UIAlertController *weakAlert=b;
+            [b addAction:[UIAlertAction actionWithTitle:@"Enregistrer" style:UIAlertActionStyleDefault handler:^(UIAlertAction *save){
+                NSScanner *scanner=[NSScanner scannerWithString:weakAlert.textFields.firstObject.text ?: @""]; NSInteger n=0;
+                if ([scanner scanInteger:&n] && scanner.isAtEnd) [support configureTouchMovementEnabled:enabled strength:strength intervalMs:n];
+            }]];
+            [self presentViewController:b animated:YES completion:nil];
+        });
+    }]];
+    [a addAction:[UIAlertAction actionWithTitle:@"Vitesse (1–100 %)" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(0.35*NSEC_PER_SEC)),dispatch_get_main_queue(),^{
+            UIAlertController *b=[UIAlertController alertControllerWithTitle:@"Vitesse de déplacement"
+                message:@"Inclinaison du joystick gauche virtuel. Le résultat réel dépend de la zone morte et de la courbe de déplacement du jeu."
+                preferredStyle:UIAlertControllerStyleAlert];
+            [b addTextFieldWithConfigurationHandler:^(UITextField *field){ field.keyboardType=UIKeyboardTypeNumberPad; field.text=[NSString stringWithFormat:@"%ld",(long)strength]; }];
+            [b addAction:[UIAlertAction actionWithTitle:@"Annuler" style:UIAlertActionStyleCancel handler:nil]];
+            __weak UIAlertController *weakAlert=b;
+            [b addAction:[UIAlertAction actionWithTitle:@"Enregistrer" style:UIAlertActionStyleDefault handler:^(UIAlertAction *save){
+                NSScanner *scanner=[NSScanner scannerWithString:weakAlert.textFields.firstObject.text ?: @""]; NSInteger n=0;
+                if ([scanner scanInteger:&n] && scanner.isAtEnd) [support configureTouchMovementEnabled:enabled strength:n intervalMs:interval];
+            }]];
+            [self presentViewController:b animated:YES completion:nil];
+        });
+    }]];
+    [a addAction:[UIAlertAction actionWithTitle:@"Fermer" style:UIAlertActionStyleCancel handler:nil]];
+    [self presentViewController:a animated:YES completion:nil];
+}
+
 - (void)showTouchPatternSettings {
     if ([_streamView isMNKMode] || [_streamView getCurrentOscState]!=OnScreenControlsLevelFull) return;
     ControllerSupport *support=_controllerSupport;
@@ -548,7 +594,7 @@
     NSInteger right=support.touchRightPattern;
     BOOL left=support.touchLeftPatternEnabled;
     NSInteger strength=support.touchPatternStrength;
-    NSString *message=[NSString stringWithFormat:@"Entrées automatiques expérimentales. À utiliser uniquement dans un jeu qui les autorise. Stick gauche actif même sans LT ou RT. Stick droit actif avec LT ou RT seulement. Désactivées à chaque nouvelle session. Le déplacement manuel reste prioritaire.\n\nStick droit : %@\nStick gauche : %@\nIntensité : %ld %%",names[right],left?@"Activé":@"Désactivé",(long)strength];
+    NSString *message=[NSString stringWithFormat:@"Entrées automatiques expérimentales. À utiliser uniquement dans un jeu qui les autorise. Stick gauche actif même sans LT ou RT. Stick droit actif avec LT ou RT seulement. Désactivées à chaque nouvelle session. Le déplacement manuel reste prioritaire.\n\nStick droit : %@\nDéplacement continu : %@\nIntensité stick droit : %ld %%",names[right],left?@"Activé":@"Désactivé",(long)strength];
     UIAlertController *a=[UIAlertController alertControllerWithTitle:@"Assistances tactiles (exp.)" message:message preferredStyle:UIAlertControllerStyleAlert];
     for (NSInteger i=0;i<names.count;i++) {
         NSString *title=[NSString stringWithFormat:@"Droit : %@%@",names[i],right==i?@" ✓":@""];
@@ -556,12 +602,12 @@
             [support configureTouchPatternsRight:i left:left strength:strength];
         }]];
     }
-    [a addAction:[UIAlertAction actionWithTitle:left?@"Désactiver les impulsions gauche":@"Activer les impulsions gauche" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){
-        [support configureTouchPatternsRight:right left:!left strength:strength];
+    [a addAction:[UIAlertAction actionWithTitle:left?@"Déplacement continu (ACTIF)":@"Déplacement continu (OFF)" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(0.35*NSEC_PER_SEC)),dispatch_get_main_queue(),^{ [self showTouchMovementPatternSettings]; });
     }]];
-    [a addAction:[UIAlertAction actionWithTitle:@"Intensité (1–20 %)" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){
+    [a addAction:[UIAlertAction actionWithTitle:@"Intensité stick droit (1–20 %)" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(0.35*NSEC_PER_SEC)),dispatch_get_main_queue(),^{
-            UIAlertController *b=[UIAlertController alertControllerWithTitle:@"Intensité" message:@"Pourcentage de l'amplitude du stick. Le réglage agit sur les deux motifs. Le jeu peut ignorer les entrées sous sa propre zone morte." preferredStyle:UIAlertControllerStyleAlert];
+            UIAlertController *b=[UIAlertController alertControllerWithTitle:@"Intensité" message:@"Pourcentage de l'amplitude du stick droit uniquement. La vitesse de déplacement gauche se règle séparément." preferredStyle:UIAlertControllerStyleAlert];
             [b addTextFieldWithConfigurationHandler:^(UITextField *field){ field.keyboardType=UIKeyboardTypeNumberPad; field.text=[NSString stringWithFormat:@"%ld",(long)strength]; }];
             [b addAction:[UIAlertAction actionWithTitle:@"Annuler" style:UIAlertActionStyleCancel handler:nil]];
             __weak UIAlertController *weakAlert=b;

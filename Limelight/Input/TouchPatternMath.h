@@ -16,11 +16,11 @@ static inline double TouchPatternUnit(double x) {
 
 static inline TouchPatternAxes TouchPatternApply(
     TouchPatternAxes manual, int rightMode, bool leftEnabled,
-    double strength, double elapsed)
+    double strength, double elapsed,
+    double leftStrength, double leftInterval, double leftElapsed)
 {
-    if ((!rightMode && !leftEnabled) || !isfinite(elapsed) ||
-        !isfinite(strength) || strength <= 0.0) return manual;
-    double amplitude = fmin(0.20, strength);
+    if ((!rightMode && !leftEnabled) || !isfinite(elapsed)) return manual;
+    double amplitude = isfinite(strength) ? fmax(0.0, fmin(0.20, strength)) : 0.0;
     double angle = 6.283185307179586 * 2.0 * fmax(0.0, elapsed);
     double x = cos(angle), y = sin(angle);
     // Keep manual direction and strength dominant. Fade the synthetic
@@ -38,13 +38,17 @@ static inline TouchPatternAxes TouchPatternApply(
         manual.rx = (int16_t)lround(32767.0 * TouchPatternUnit(mx + a * x));
         manual.ry = (int16_t)lround(32767.0 * TouchPatternUnit(my + a * y));
     }
-    if (leftEnabled) {
-        // No neutral dwell between lateral test pulses. Use elapsed time
-        // rather than event count, including when the movement HUD is idle.
-        // Leave genuine movement input untouched whenever it is nonzero.
+    if (leftEnabled && isfinite(leftStrength) && isfinite(leftInterval) &&
+        isfinite(leftElapsed) && leftStrength > 0.0) {
+        // Sustained analog deflection, with an independent duration for
+        // each direction. No neutral dwell or dependency on touch events.
+        // Genuine nonzero movement always takes precedence.
         if (manual.lx == 0 && manual.ly == 0) {
-            double pulse = sin(angle) >= 0.0 ? 1.0 : -1.0;
-            manual.lx = (int16_t)lround(32767.0 * amplitude * pulse);
+            double hold = fmax(0.1, fmin(3.0, leftInterval));
+            double phase = fmod(fmax(0.0, leftElapsed), 2.0 * hold);
+            double direction = phase < hold ? 1.0 : -1.0;
+            double magnitude = fmin(1.0, leftStrength);
+            manual.lx = (int16_t)lround(32767.0 * magnitude * direction);
         }
     }
     return manual;
