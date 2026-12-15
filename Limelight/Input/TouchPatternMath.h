@@ -39,11 +39,13 @@ static inline TouchPatternAxes TouchPatternApply(
         manual.ry = (int16_t)lround(32767.0 * TouchPatternUnit(my + a * y));
     }
     if (leftEnabled) {
-        double lx = manual.lx / 32767.0, ly = manual.ly / 32767.0;
-        double l = fmin(1.0, hypot(lx, ly));
-        // Alternate lateral motion with a short neutral segment.
-        double pulse = fabs(sin(angle)) >= 0.5 ? sin(angle) : 0.0;
-        manual.lx = (int16_t)lround(32767.0 * TouchPatternUnit(lx + amplitude * (1.0-l) * pulse));
+        // No neutral dwell between lateral test pulses. Use elapsed time
+        // rather than event count, including when the movement HUD is idle.
+        // Leave genuine movement input untouched whenever it is nonzero.
+        if (manual.lx == 0 && manual.ly == 0) {
+            double pulse = sin(angle) >= 0.0 ? 1.0 : -1.0;
+            manual.lx = (int16_t)lround(32767.0 * amplitude * pulse);
+        }
     }
     return manual;
 }

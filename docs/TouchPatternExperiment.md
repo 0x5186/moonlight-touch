@@ -3,9 +3,9 @@
 Available in the in-stream Moonlight menu in full touchscreen controller mode. Both options are off at the start of each streaming session. This is an explicit input automation experiment, only for games that authorize it. It is not a modification of any game's aim-assist algorithm or anti-cheat.
 
 - Right stick: circle, diamond, or alternating horizontal motion.
-- Left stick: alternating lateral pulses.
+- Left stick: alternating lateral pulses without a neutral dwell, only while the real movement stick is centered and LT or RT is active. Actual movement takes priority. The game may still ignore these values depending on its own dead zone and input logic.
 - One shared intensity percentage (1–20), default 5. Both can run together, only during LT or RT.
-- The layer affects outgoing touchscreen controller packets, does not overwrite the manual stick state, and fades at large manual deflections. When both triggers are released, the raw controller state is sent.
+- The layer affects outgoing touchscreen controller packets and does not overwrite the manual stick state. Right-stick patterns fade at large manual deflections; the left-stick pattern yields immediately to any real movement. When both triggers are released, the raw controller state is sent.
 - No physical controller or keyboard/mouse mode is altered. The timer stops when the gamepad mode is left, the stream ends, or the feature is disabled.
 
 The host normally receives ordinary controller packets. It cannot reliably establish whether the originating device is a touchscreen from the stick pattern or the Xbox device type. A game's official policy for this feature needs an authenticated server-side entitlement; a client assertion or device name alone is not adequate. No anti-cheat exemption is implemented by this branch.

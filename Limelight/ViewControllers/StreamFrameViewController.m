@@ -542,7 +542,7 @@
     NSInteger right=support.touchRightPattern;
     BOOL left=support.touchLeftPatternEnabled;
     NSInteger strength=support.touchPatternStrength;
-    NSString *message=[NSString stringWithFormat:@"Entrées automatiques expérimentales. À utiliser uniquement dans un jeu qui les autorise. Actives avec LT ou RT, désactivées à chaque nouvelle session.\n\nStick droit : %@\nStick gauche : %@\nIntensité : %ld %%",names[right],left?@"Activé":@"Désactivé",(long)strength];
+    NSString *message=[NSString stringWithFormat:@"Entrées automatiques expérimentales. À utiliser uniquement dans un jeu qui les autorise. Actives avec LT ou RT, désactivées à chaque nouvelle session. Le stick gauche automatique ne remplace jamais un déplacement manuel.\n\nStick droit : %@\nStick gauche : %@\nIntensité : %ld %%",names[right],left?@"Activé":@"Désactivé",(long)strength];
     UIAlertController *a=[UIAlertController alertControllerWithTitle:@"Assistances tactiles (exp.)" message:message preferredStyle:UIAlertControllerStyleAlert];
     for (NSInteger i=0;i<names.count;i++) {
         NSString *title=[NSString stringWithFormat:@"Droit : %@%@",names[i],right==i?@" ✓":@""];
@@ -555,7 +555,7 @@
     }]];
     [a addAction:[UIAlertAction actionWithTitle:@"Intensité (1–20 %)" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(0.35*NSEC_PER_SEC)),dispatch_get_main_queue(),^{
-            UIAlertController *b=[UIAlertController alertControllerWithTitle:@"Intensité" message:@"Pourcentage de l'amplitude du stick. Le réglage agit sur les deux motifs." preferredStyle:UIAlertControllerStyleAlert];
+            UIAlertController *b=[UIAlertController alertControllerWithTitle:@"Intensité" message:@"Pourcentage de l'amplitude du stick. Le réglage agit sur les deux motifs. Le jeu peut ignorer les entrées sous sa propre zone morte." preferredStyle:UIAlertControllerStyleAlert];
             [b addTextFieldWithConfigurationHandler:^(UITextField *field){ field.keyboardType=UIKeyboardTypeNumberPad; field.text=[NSString stringWithFormat:@"%ld",(long)strength]; }];
             [b addAction:[UIAlertAction actionWithTitle:@"Annuler" style:UIAlertActionStyleCancel handler:nil]];
             __weak UIAlertController *weakAlert=b;
