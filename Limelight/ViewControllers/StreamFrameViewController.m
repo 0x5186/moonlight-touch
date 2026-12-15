@@ -17,6 +17,7 @@
 #include <netinet/in.h>
 #include <arpa/inet.h>
 #include <Limelight.h>
+#include <math.h>
 
 #if TARGET_OS_TV
 #import <AVFoundation/AVDisplayCriteria.h>
@@ -167,6 +168,284 @@
     if ([self.streamView removeMNKButton:slot]) [tableView reloadData];
 }
 @end
+
+typedef NS_ENUM(NSInteger, TouchMenuPage) {
+    TouchMenuHome, TouchMenuAim, TouchMenuMovement, TouchMenuPatterns, TouchMenuMouse
+};
+
+// A normal scrollable settings screen, not an alert. Every control updates
+// the existing setting in place. Navigation and dismissal are explicit.
+@interface TouchStreamSettingsController : UITableViewController
+@property (nonatomic) TouchMenuPage page;
+@property (nonatomic, weak) StreamView *streamView;
+@property (nonatomic, strong) ControllerSupport *support;
+@property (nonatomic, copy) void (^finish)(NSString *action);
+@property (nonatomic, strong) NSArray<NSDictionary *> *sections;
+@end
+
+@implementation TouchStreamSettingsController
+
+- (NSDictionary *)item:(NSString *)key title:(NSString *)title detail:(NSString *)detail kind:(NSString *)kind {
+    return @{@"key":key,@"title":title,@"detail":detail ?: @"",@"kind":kind};
+}
+- (NSDictionary *)slider:(NSString *)key title:(NSString *)title detail:(NSString *)detail min:(double)lo max:(double)hi step:(double)step fallback:(double)fallback unit:(NSString *)unit {
+    return @{@"key":key,@"title":title,@"detail":detail ?: @"",@"kind":@"slider",@"min":@(lo),@"max":@(hi),@"step":@(step),@"fallback":@(fallback),@"unit":unit};
+}
+- (NSDictionary *)group:(NSString *)title rows:(NSArray *)rows {
+    return @{@"title":title,@"rows":rows};
+}
+- (BOOL)fullHUD { return [self.streamView getCurrentOscState]==OnScreenControlsLevelFull; }
+- (NSArray *)buildSections {
+    NSUserDefaults *d=NSUserDefaults.standardUserDefaults;
+    if (self.page==TouchMenuHome) {
+        BOOL mnk=[self.streamView isMNKMode], full=[self fullHUD];
+        NSMutableArray *main=[NSMutableArray array];
+        if (full) {
+            [main addObject:[self item:@"mode" title:@"Mode de contrôle" detail:@"Manette ou clavier / souris." kind:@"mode"]];
+            [main addObject:[self item:@"hud" title:@"Modifier le HUD" detail:@"Position, taille et transparence des boutons." kind:@"link"]];
+        }
+        if (mnk) {
+            [main addObject:[self item:@"bindings" title:@"Touches et raccourcis" detail:@"Modifier les actions des boutons." kind:@"link"]];
+            [main addObject:[self item:@"mouse" title:@"Souris et déplacements" detail:@"Sensibilité, zone morte et disposition du clavier." kind:@"link"]];
+        } else {
+            [main addObject:[self item:@"aim" title:@"Sensibilité de la caméra" detail:@"Visée, fluidité et accélération." kind:@"link"]];
+            [main addObject:[self item:@"move" title:@"Joystick de déplacement" detail:@"Zone morte et vitesse maximale." kind:@"link"]];
+            if (full) [main addObject:[self item:@"patterns" title:@"Assistances tactiles (exp.)" detail:@"Réglages expérimentaux déjà disponibles." kind:@"link"]];
+        }
+        return @[[self group:@"Contrôles" rows:main],
+                 [self group:@"Session" rows:@[[self item:@"disconnect" title:@"Déconnexion" detail:@"Arrêter le streaming." kind:@"danger"]]]];
+    }
+    if (self.page==TouchMenuPatterns) {
+        return @[
+            [self group:@"Stick gauche" rows:@[
+                [self item:@"leftEnabled" title:@"Déplacement continu" detail:@"Activer ou désactiver la fonction." kind:@"switch"],
+                [self slider:@"leftInterval" title:@"Intervalle" detail:@"Durée de chaque direction." min:100 max:3000 step:50 fallback:500 unit:@" ms"],
+                [self slider:@"leftStrength" title:@"Vitesse" detail:@"Inclinaison du joystick gauche virtuel." min:1 max:100 step:1 fallback:60 unit:@" %"]]],
+            [self group:@"Stick droit" rows:@[
+                [self item:@"rightMode" title:@"Motif" detail:@"Actif uniquement avec LT ou RT." kind:@"pattern"],
+                [self slider:@"rightStrength" title:@"Intensité" detail:@"Amplitude du stick droit." min:1 max:20 step:1 fallback:5 unit:@" %"]]],
+            [self group:@"Session" rows:@[[self item:@"disablePatterns" title:@"Tout désactiver" detail:@"Les options restent désactivées au début de chaque session." kind:@"danger"]]]
+        ];
+    }
+    if (self.page==TouchMenuAim) {
+        double h=[d objectForKey:@"TouchAimH"]?[d doubleForKey:@"TouchAimH"]:60;
+        double v=[d objectForKey:@"TouchAimV"]?[d doubleForKey:@"TouchAimV"]:40;
+        double ads=[d objectForKey:@"TouchAimADS"]?[d doubleForKey:@"TouchAimADS"]:30;
+        double smooth=[d objectForKey:@"TouchAimSmooth"]?[d doubleForKey:@"TouchAimSmooth"]:15;
+        return @[
+            [self group:@"Caméra" rows:@[
+                [self item:@"TouchAimFloating" title:@"Joystick flottant" detail:@"Désactivé : visée par glissement du doigt." kind:@"switch"],
+                [self slider:@"TouchAimH" title:@"Sensibilité horizontale" detail:@"Gauche et droite." min:0 max:100 step:1 fallback:60 unit:@" %"],
+                [self slider:@"TouchAimV" title:@"Sensibilité verticale" detail:@"Haut et bas." min:0 max:100 step:1 fallback:40 unit:@" %"],
+                [self slider:@"TouchAimSmooth" title:@"Fluidité" detail:@"Lissage des mouvements de caméra." min:0 max:100 step:1 fallback:15 unit:@" %"],
+                [self slider:@"TouchAimAccel" title:@"Accélération" detail:@"Réponse aux glissements rapides." min:0 max:100 step:1 fallback:10 unit:@" %"]]],
+            [self group:@"Visée (LT)" rows:@[
+                [self slider:@"TouchAimADSH" title:@"Sensibilité horizontale" detail:@"Lorsque tu vises." min:0 max:100 step:1 fallback:h*ads/100 unit:@" %"],
+                [self slider:@"TouchAimADSV" title:@"Sensibilité verticale" detail:@"Lorsque tu vises." min:0 max:100 step:1 fallback:v*ads/100 unit:@" %"],
+                [self slider:@"TouchAimADSSmooth" title:@"Fluidité en visée" detail:@"Lissage lorsque tu maintiens LT." min:0 max:100 step:1 fallback:smooth unit:@" %"]]],
+            [self group:@"Réinitialisation" rows:@[[self item:@"resetAim" title:@"Rétablir les valeurs par défaut" detail:nil kind:@"danger"]]]
+        ];
+    }
+    if (self.page==TouchMenuMovement) {
+        return @[
+            [self group:@"Joystick gauche" rows:@[
+                [self slider:@"TouchMoveSaturation" title:@"Distance pour atteindre la vitesse maximale" detail:@"Plus bas : moins de distance à parcourir avec le pouce." min:30 max:100 step:1 fallback:55 unit:@" %"],
+                [self slider:@"TouchMoveDeadZone" title:@"Zone morte" detail:@"Évite les déplacements involontaires." min:0 max:20 step:1 fallback:5 unit:@" %"]]],
+            [self group:@"Réinitialisation" rows:@[[self item:@"resetMove" title:@"Rétablir les valeurs par défaut" detail:nil kind:@"danger"]]]
+        ];
+    }
+    return @[
+        [self group:@"Souris" rows:@[
+            [self slider:@"MoonlightMNKH" title:@"Sensibilité horizontale" detail:@"Multiplicateur gauche / droite." min:.1 max:10 step:.1 fallback:2 unit:@"×"],
+            [self slider:@"MoonlightMNKV" title:@"Sensibilité verticale" detail:@"Multiplicateur haut / bas." min:.1 max:10 step:.1 fallback:2 unit:@"×"]]],
+        [self group:@"Déplacements" rows:@[
+            [self slider:@"MoonlightMNKMoveDeadZone" title:@"Zone morte" detail:@"Ignore les petits mouvements du joystick." min:0 max:80 step:1 fallback:30 unit:@" %"],
+            [self item:@"MoonlightMNKAzerty" title:@"Clavier AZERTY (ZQSD)" detail:@"Désactivé : QWERTY (WASD)." kind:@"switch"]]],
+        [self group:@"Réinitialisation" rows:@[[self item:@"resetMouse" title:@"Rétablir les valeurs par défaut" detail:nil kind:@"danger"]]]
+    ];
+}
+- (void)reloadPage {
+    self.sections=[self buildSections];
+    [self.tableView reloadData];
+}
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.title=@[@"Moonlight Touch",@"Sensibilité",@"Déplacement",@"Assistances tactiles",@"Clavier / souris"][self.page];
+    self.navigationItem.rightBarButtonItem=[[UIBarButtonItem alloc] initWithTitle:@"Reprendre" style:UIBarButtonItemStyleDone target:self action:@selector(resume)];
+    self.navigationItem.backBarButtonItem=[[UIBarButtonItem alloc] initWithTitle:@"Retour" style:UIBarButtonItemStylePlain target:nil action:nil];
+    self.tableView.rowHeight=UITableViewAutomaticDimension;
+    self.tableView.estimatedRowHeight=78;
+    self.tableView.backgroundColor=[UIColor colorWithWhite:.075 alpha:1];
+    self.tableView.separatorColor=[UIColor colorWithWhite:.23 alpha:1];
+    self.tableView.keyboardDismissMode=UIScrollViewKeyboardDismissModeOnDrag;
+    if (@available(iOS 11.0,*)) self.tableView.contentInsetAdjustmentBehavior=UIScrollViewContentInsetAdjustmentAutomatic;
+    [self reloadPage];
+}
+- (void)viewWillAppear:(BOOL)animated {
+    [super viewWillAppear:animated];
+    [self reloadPage];
+}
+- (void)resume { if (self.finish) self.finish(@"resume"); }
+- (void)openPage:(TouchMenuPage)page {
+    TouchStreamSettingsController *next=[[TouchStreamSettingsController alloc] initWithStyle:UITableViewStyleGrouped];
+    next.page=page; next.support=self.support; next.streamView=self.streamView; next.finish=self.finish;
+    [self.navigationController pushViewController:next animated:YES];
+}
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return self.sections.count; }
+- (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section { return [self.sections[section][@"rows"] count]; }
+- (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section { return self.sections[section][@"title"]; }
+- (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
+    if (self.page==TouchMenuHome && section==0) return @"Les réglages s'appliquent immédiatement. Le streaming reste connecté.";
+    if (self.page==TouchMenuPatterns && section==0) return @"Options expérimentales : uniquement dans les jeux qui les autorisent. Les entrées automatiques sont suspendues pendant ce menu.";
+    return nil;
+}
+- (void)tableView:(UITableView *)tableView willDisplayHeaderView:(UIView *)view forSection:(NSInteger)section {
+    if ([view isKindOfClass:UITableViewHeaderFooterView.class]) ((UITableViewHeaderFooterView *)view).textLabel.textColor=[UIColor colorWithWhite:.73 alpha:1];
+}
+- (void)tableView:(UITableView *)tableView willDisplayFooterView:(UIView *)view forSection:(NSInteger)section {
+    if ([view isKindOfClass:UITableViewHeaderFooterView.class]) ((UITableViewHeaderFooterView *)view).textLabel.textColor=[UIColor colorWithWhite:.72 alpha:1];
+}
+- (NSDictionary *)rowForKey:(NSString *)key {
+    for (NSDictionary *section in self.sections) for (NSDictionary *row in section[@"rows"]) if ([row[@"key"] isEqualToString:key]) return row;
+    return nil;
+}
+- (double)valueForRow:(NSDictionary *)row {
+    NSString *key=row[@"key"];
+    if ([key isEqualToString:@"leftEnabled"]) return self.support.touchLeftPatternEnabled;
+    if ([key isEqualToString:@"leftInterval"]) return self.support.touchMovementIntervalMs;
+    if ([key isEqualToString:@"leftStrength"]) return self.support.touchMovementStrength;
+    if ([key isEqualToString:@"rightStrength"]) return self.support.touchPatternStrength;
+    if ([key isEqualToString:@"rightMode"]) return self.support.touchRightPattern;
+    if ([key isEqualToString:@"mode"]) return [self.streamView isMNKMode];
+    NSUserDefaults *d=NSUserDefaults.standardUserDefaults;
+    return [d objectForKey:key]?[d doubleForKey:key]:[row[@"fallback"] doubleValue];
+}
+- (NSString *)displayValue:(double)value row:(NSDictionary *)row {
+    return [NSString stringWithFormat:[row[@"step"] doubleValue]<1?@"%.1f%@":@"%.0f%@",value,row[@"unit"] ?: @""];
+}
+- (void)setValue:(double)value key:(NSString *)key {
+    ControllerSupport *support=self.support;
+    if ([key isEqualToString:@"leftEnabled"]) [support configureTouchMovementEnabled:value>0 strength:support.touchMovementStrength intervalMs:support.touchMovementIntervalMs];
+    else if ([key isEqualToString:@"leftInterval"]) [support configureTouchMovementEnabled:support.touchLeftPatternEnabled strength:support.touchMovementStrength intervalMs:(NSInteger)value];
+    else if ([key isEqualToString:@"leftStrength"]) [support configureTouchMovementEnabled:support.touchLeftPatternEnabled strength:(NSInteger)value intervalMs:support.touchMovementIntervalMs];
+    else if ([key isEqualToString:@"rightStrength"]) [support configureTouchPatternsRight:support.touchRightPattern left:support.touchLeftPatternEnabled strength:(NSInteger)value];
+    else if ([key isEqualToString:@"rightMode"]) [support configureTouchPatternsRight:(NSInteger)value left:support.touchLeftPatternEnabled strength:support.touchPatternStrength];
+    else if ([key isEqualToString:@"mode"]) {
+        [self.streamView releaseTouchInputs];
+        [self.streamView setMNKMode:value>0];
+        // Changing the mode may restore availability in OnScreenControls.
+        // Keep automatic inputs suspended until the settings are dismissed.
+        [support setTouchPatternAvailable:NO];
+        [self reloadPage];
+    } else {
+        [NSUserDefaults.standardUserDefaults setDouble:value forKey:key];
+    }
+}
+- (UILabel *)label:(NSString *)text secondary:(BOOL)secondary {
+    UILabel *label=[[UILabel alloc] init];
+    label.text=text; label.numberOfLines=0;
+    label.textColor=secondary?[UIColor colorWithWhite:.72 alpha:1]:UIColor.whiteColor;
+    label.font=[UIFont preferredFontForTextStyle:secondary?UIFontTextStyleFootnote:UIFontTextStyleBody];
+    if (@available(iOS 10.0,*)) label.adjustsFontForContentSizeCategory=YES;
+    return label;
+}
+- (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
+    NSDictionary *row=self.sections[indexPath.section][@"rows"][indexPath.row];
+    NSString *kind=row[@"kind"], *key=row[@"key"];
+    BOOL link=[kind isEqualToString:@"link"], danger=[kind isEqualToString:@"danger"];
+    UITableViewCell *cell=[[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
+    cell.backgroundColor=[UIColor colorWithWhite:.13 alpha:1];
+    cell.selectionStyle=(link || danger)?UITableViewCellSelectionStyleDefault:UITableViewCellSelectionStyleNone;
+    UIView *selected=[[UIView alloc] init]; selected.backgroundColor=[UIColor colorWithWhite:.23 alpha:1]; cell.selectedBackgroundView=selected;
+    if (link) cell.accessoryType=UITableViewCellAccessoryDisclosureIndicator;
+    UIStackView *stack=[[UIStackView alloc] init]; stack.axis=UILayoutConstraintAxisVertical; stack.spacing=7;
+    UIStackView *top=[[UIStackView alloc] init]; top.axis=UILayoutConstraintAxisHorizontal; top.alignment=UIStackViewAlignmentCenter; top.spacing=12;
+    UILabel *name=[self label:row[@"title"] secondary:NO];
+    if (danger) name.textColor=[UIColor colorWithRed:1 green:.38 blue:.38 alpha:1];
+    [top addArrangedSubview:name];
+    [stack addArrangedSubview:top];
+    double value=[self valueForRow:row];
+    if ([kind isEqualToString:@"switch"]) {
+        UISwitch *toggle=[[UISwitch alloc] init]; toggle.on=value>0;
+        toggle.accessibilityIdentifier=key; toggle.accessibilityLabel=row[@"title"];
+        [toggle setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
+        [toggle setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
+        [toggle addTarget:self action:@selector(toggleChanged:) forControlEvents:UIControlEventValueChanged];
+        [top addArrangedSubview:toggle];
+    } else if ([kind isEqualToString:@"slider"]) {
+        value=fmax([row[@"min"] doubleValue],fmin([row[@"max"] doubleValue],value));
+        UILabel *number=[self label:[self displayValue:value row:row] secondary:NO]; number.tag=8091;
+        number.font=[UIFont monospacedDigitSystemFontOfSize:16 weight:UIFontWeightMedium];
+        number.textColor=[UIColor colorWithRed:.35 green:.74 blue:1 alpha:1];
+        [number setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
+        [top addArrangedSubview:number];
+        UISlider *slider=[[UISlider alloc] init]; slider.minimumValue=[row[@"min"] floatValue]; slider.maximumValue=[row[@"max"] floatValue]; slider.value=value;
+        slider.accessibilityIdentifier=key; slider.accessibilityLabel=row[@"title"]; slider.accessibilityValue=number.text;
+        slider.minimumTrackTintColor=number.textColor;
+        [slider addTarget:self action:@selector(sliderChanged:) forControlEvents:UIControlEventValueChanged];
+        [slider addTarget:self action:@selector(sliderEnded:) forControlEvents:UIControlEventTouchUpInside|UIControlEventTouchUpOutside|UIControlEventTouchCancel];
+        [stack addArrangedSubview:slider];
+        [slider.heightAnchor constraintGreaterThanOrEqualToConstant:34].active=YES;
+    } else if ([kind isEqualToString:@"mode"] || [kind isEqualToString:@"pattern"]) {
+        BOOL mode=[kind isEqualToString:@"mode"];
+        UISegmentedControl *segments=[[UISegmentedControl alloc] initWithItems:mode?@[@"Manette",@"Clavier / souris"]:@[@"Non",@"Cercle",@"Losange",@"Va-et-vient"]];
+        segments.selectedSegmentIndex=MAX(0,MIN((NSInteger)segments.numberOfSegments-1,(NSInteger)value));
+        segments.accessibilityIdentifier=key; segments.accessibilityLabel=row[@"title"];
+        [segments addTarget:self action:@selector(segmentChanged:) forControlEvents:UIControlEventValueChanged];
+        [stack addArrangedSubview:segments];
+        [segments.heightAnchor constraintGreaterThanOrEqualToConstant:40].active=YES;
+    }
+    if ([row[@"detail"] length]) [stack addArrangedSubview:[self label:row[@"detail"] secondary:YES]];
+    stack.translatesAutoresizingMaskIntoConstraints=NO; [cell.contentView addSubview:stack];
+    UILayoutGuide *m=cell.contentView.layoutMarginsGuide;
+    [NSLayoutConstraint activateConstraints:@[
+        [stack.leadingAnchor constraintEqualToAnchor:m.leadingAnchor constant:4],
+        [stack.trailingAnchor constraintEqualToAnchor:m.trailingAnchor constant:-4],
+        [stack.topAnchor constraintEqualToAnchor:m.topAnchor constant:4],
+        [stack.bottomAnchor constraintEqualToAnchor:m.bottomAnchor constant:-4],
+        [cell.contentView.heightAnchor constraintGreaterThanOrEqualToConstant:56]
+    ]];
+    return cell;
+}
+- (void)toggleChanged:(UISwitch *)toggle { [self setValue:toggle.on key:toggle.accessibilityIdentifier]; }
+- (void)segmentChanged:(UISegmentedControl *)segment { [self setValue:segment.selectedSegmentIndex key:segment.accessibilityIdentifier]; }
+- (void)sliderChanged:(UISlider *)slider {
+    NSDictionary *row=[self rowForKey:slider.accessibilityIdentifier]; if (!row) return;
+    double step=[row[@"step"] doubleValue];
+    double value=round(slider.value/step)*step;
+    value=fmax([row[@"min"] doubleValue],fmin([row[@"max"] doubleValue],value));
+    [self setValue:value key:row[@"key"]];
+    NSString *formatted=[self displayValue:value row:row];
+    UILabel *number=(UILabel *)[slider.superview viewWithTag:8091]; number.text=formatted;
+    slider.accessibilityValue=formatted;
+}
+- (void)sliderEnded:(UISlider *)slider {
+    // Refresh dependent ADS defaults only after the gesture has finished.
+    if (self.page==TouchMenuAim) [self reloadPage];
+}
+- (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
+    [tableView deselectRowAtIndexPath:indexPath animated:YES];
+    NSString *key=self.sections[indexPath.section][@"rows"][indexPath.row][@"key"];
+    if ([key isEqualToString:@"aim"]) [self openPage:TouchMenuAim];
+    else if ([key isEqualToString:@"move"]) [self openPage:TouchMenuMovement];
+    else if ([key isEqualToString:@"patterns"]) [self openPage:TouchMenuPatterns];
+    else if ([key isEqualToString:@"mouse"]) [self openPage:TouchMenuMouse];
+    else if ([key isEqualToString:@"hud"] || [key isEqualToString:@"bindings"] || [key isEqualToString:@"disconnect"]) {
+        if (self.finish) self.finish(key);
+    } else if ([key isEqualToString:@"disablePatterns"]) {
+        [self.support configureTouchPatternsRight:0 left:NO strength:self.support.touchPatternStrength];
+        [self reloadPage];
+    } else if ([key hasPrefix:@"reset"]) {
+        NSArray *keys=nil;
+        if ([key isEqualToString:@"resetAim"]) keys=@[@"TouchAimH",@"TouchAimV",@"TouchAimADS",@"TouchAimADSH",@"TouchAimADSV",@"TouchAimSmooth",@"TouchAimADSSmooth",@"TouchAimAccel",@"TouchAimFloating"];
+        else if ([key isEqualToString:@"resetMove"]) keys=@[@"TouchMoveSaturation",@"TouchMoveDeadZone"];
+        else if ([key isEqualToString:@"resetMouse"]) keys=@[@"MoonlightMNKH",@"MoonlightMNKV",@"MoonlightMNKMoveDeadZone",@"MoonlightMNKAzerty"];
+        for (NSString *k in keys) [NSUserDefaults.standardUserDefaults removeObjectForKey:k];
+        [self reloadPage];
+    }
+}
+@end
+
 #endif
 
 @implementation StreamFrameViewController {
@@ -189,6 +468,8 @@
     
 #if !TARGET_OS_TV
     UIScreenEdgePanGestureRecognizer *_exitSwipeRecognizer;
+    UINavigationController *_touchSettingsNavigation;
+    BOOL _touchStreamEnded;
 #endif
 }
 
@@ -446,6 +727,13 @@
 }
 
 - (void) returnToMainFrame {
+#if !TARGET_OS_TV
+    _touchStreamEnded=YES;
+    if (_touchSettingsNavigation) {
+        [_touchSettingsNavigation dismissViewControllerAnimated:NO completion:nil];
+        _touchSettingsNavigation=nil;
+    }
+#endif
     [_controllerSupport setTouchPatternAvailable:NO];
     [_streamView releaseTouchInputs];
     // Reset display mode back to default
@@ -485,7 +773,11 @@
 }
 
 - (void)applicationDidBecomeActive:(NSNotification *)notification {
-    if (self.view.window && self.navigationController.topViewController==self) {
+    if (self.view.window && self.navigationController.topViewController==self
+#if !TARGET_OS_TV
+        && !_touchSettingsNavigation && !_touchStreamEnded
+#endif
+        ) {
         [_controllerSupport setTouchPatternAvailable:![_streamView isMNKMode] &&
             [_streamView getCurrentOscState]==OnScreenControlsLevelFull];
     }
@@ -510,152 +802,6 @@
 }
 
 #if !TARGET_OS_TV
-- (void)showMovementSettings {
-    NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
-    UIAlertController *a = [UIAlertController alertControllerWithTitle:@"Movement Settings"
-        message:@"Left stick saturation (30–100%) and dead zone (0–20%). Linear response."
-        preferredStyle:UIAlertControllerStyleAlert];
-    NSArray *keys = @[@"TouchMoveSaturation", @"TouchMoveDeadZone"];
-    NSArray *defaults = @[@55, @5];
-    NSArray *names = @[@"Saturation (%)", @"Dead zone (%)"];
-    for (NSUInteger i = 0; i < keys.count; i++) {
-        [a addTextFieldWithConfigurationHandler:^(UITextField *f) {
-            f.keyboardType = UIKeyboardTypeNumberPad;
-            f.placeholder = names[i];
-            f.text = [([d objectForKey:keys[i]] ?: defaults[i]) stringValue];
-        }];
-    }
-    [a addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
-    [a addAction:[UIAlertAction actionWithTitle:@"Reset" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
-        for (NSString *key in keys) [d removeObjectForKey:key];
-    }]];
-    [a addAction:[UIAlertAction actionWithTitle:@"Save" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
-        for (NSUInteger i = 0; i < keys.count; i++) {
-            NSString *value = a.textFields[i].text;
-            if (value.length == 0 || [value rangeOfCharacterFromSet:NSCharacterSet.decimalDigitCharacterSet.invertedSet].location != NSNotFound) continue;
-            double minimum = i == 0 ? 30 : 0;
-            double maximum = i == 0 ? 100 : 20;
-            [d setDouble:fmax(minimum, fmin(maximum, value.doubleValue)) forKey:keys[i]];
-        }
-    }]];
-    [self presentViewController:a animated:YES completion:nil];
-}
-
-- (void)showTouchMovementPatternSettings {
-    if ([_streamView isMNKMode] || [_streamView getCurrentOscState]!=OnScreenControlsLevelFull) return;
-    ControllerSupport *support=_controllerSupport;
-    BOOL enabled=support.touchLeftPatternEnabled;
-    NSInteger strength=support.touchMovementStrength;
-    NSInteger interval=support.touchMovementIntervalMs;
-    UIAlertController *a=[UIAlertController alertControllerWithTitle:@"Déplacement continu"
-        message:[NSString stringWithFormat:@"État : %@\nVitesse : %ld %%\nIntervalle : %ld ms\n\nAlterne gauche et droite sans pause, même sans LT ou RT. Tes déplacements manuels restent prioritaires. À utiliser uniquement dans un jeu qui autorise ces entrées.",enabled?@"Activé":@"Désactivé",(long)strength,(long)interval]
-        preferredStyle:UIAlertControllerStyleAlert];
-    [a addAction:[UIAlertAction actionWithTitle:enabled?@"Désactiver":@"Activer" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){
-        [support configureTouchMovementEnabled:!enabled strength:strength intervalMs:interval];
-    }]];
-    [a addAction:[UIAlertAction actionWithTitle:@"Intervalle (100–3000 ms)" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(0.35*NSEC_PER_SEC)),dispatch_get_main_queue(),^{
-            UIAlertController *b=[UIAlertController alertControllerWithTitle:@"Intervalle de déplacement"
-                message:@"Durée de chaque déplacement à gauche ou à droite avant le changement de direction. 1000 ms = 1 seconde."
-                preferredStyle:UIAlertControllerStyleAlert];
-            [b addTextFieldWithConfigurationHandler:^(UITextField *field){ field.keyboardType=UIKeyboardTypeNumberPad; field.text=[NSString stringWithFormat:@"%ld",(long)interval]; }];
-            [b addAction:[UIAlertAction actionWithTitle:@"Annuler" style:UIAlertActionStyleCancel handler:nil]];
-            __weak UIAlertController *weakAlert=b;
-            [b addAction:[UIAlertAction actionWithTitle:@"Enregistrer" style:UIAlertActionStyleDefault handler:^(UIAlertAction *save){
-                NSScanner *scanner=[NSScanner scannerWithString:weakAlert.textFields.firstObject.text ?: @""]; NSInteger n=0;
-                if ([scanner scanInteger:&n] && scanner.isAtEnd) [support configureTouchMovementEnabled:enabled strength:strength intervalMs:n];
-            }]];
-            [self presentViewController:b animated:YES completion:nil];
-        });
-    }]];
-    [a addAction:[UIAlertAction actionWithTitle:@"Vitesse (1–100 %)" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(0.35*NSEC_PER_SEC)),dispatch_get_main_queue(),^{
-            UIAlertController *b=[UIAlertController alertControllerWithTitle:@"Vitesse de déplacement"
-                message:@"Inclinaison du joystick gauche virtuel. Le résultat réel dépend de la zone morte et de la courbe de déplacement du jeu."
-                preferredStyle:UIAlertControllerStyleAlert];
-            [b addTextFieldWithConfigurationHandler:^(UITextField *field){ field.keyboardType=UIKeyboardTypeNumberPad; field.text=[NSString stringWithFormat:@"%ld",(long)strength]; }];
-            [b addAction:[UIAlertAction actionWithTitle:@"Annuler" style:UIAlertActionStyleCancel handler:nil]];
-            __weak UIAlertController *weakAlert=b;
-            [b addAction:[UIAlertAction actionWithTitle:@"Enregistrer" style:UIAlertActionStyleDefault handler:^(UIAlertAction *save){
-                NSScanner *scanner=[NSScanner scannerWithString:weakAlert.textFields.firstObject.text ?: @""]; NSInteger n=0;
-                if ([scanner scanInteger:&n] && scanner.isAtEnd) [support configureTouchMovementEnabled:enabled strength:n intervalMs:interval];
-            }]];
-            [self presentViewController:b animated:YES completion:nil];
-        });
-    }]];
-    [a addAction:[UIAlertAction actionWithTitle:@"Fermer" style:UIAlertActionStyleCancel handler:nil]];
-    [self presentViewController:a animated:YES completion:nil];
-}
-
-- (void)showTouchPatternSettings {
-    if ([_streamView isMNKMode] || [_streamView getCurrentOscState]!=OnScreenControlsLevelFull) return;
-    ControllerSupport *support=_controllerSupport;
-    NSArray *names=@[@"Désactivé",@"Cercle",@"Losange",@"Va-et-vient"];
-    NSInteger right=support.touchRightPattern;
-    BOOL left=support.touchLeftPatternEnabled;
-    NSInteger strength=support.touchPatternStrength;
-    NSString *message=[NSString stringWithFormat:@"Entrées automatiques expérimentales. À utiliser uniquement dans un jeu qui les autorise. Stick gauche actif même sans LT ou RT. Stick droit actif avec LT ou RT seulement. Désactivées à chaque nouvelle session. Le déplacement manuel reste prioritaire.\n\nStick droit : %@\nDéplacement continu : %@\nIntensité stick droit : %ld %%",names[right],left?@"Activé":@"Désactivé",(long)strength];
-    UIAlertController *a=[UIAlertController alertControllerWithTitle:@"Assistances tactiles (exp.)" message:message preferredStyle:UIAlertControllerStyleAlert];
-    for (NSInteger i=0;i<names.count;i++) {
-        NSString *title=[NSString stringWithFormat:@"Droit : %@%@",names[i],right==i?@" ✓":@""];
-        [a addAction:[UIAlertAction actionWithTitle:title style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){
-            [support configureTouchPatternsRight:i left:left strength:strength];
-        }]];
-    }
-    [a addAction:[UIAlertAction actionWithTitle:left?@"Déplacement continu (ACTIF)":@"Déplacement continu (OFF)" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(0.35*NSEC_PER_SEC)),dispatch_get_main_queue(),^{ [self showTouchMovementPatternSettings]; });
-    }]];
-    [a addAction:[UIAlertAction actionWithTitle:@"Intensité stick droit (1–20 %)" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(0.35*NSEC_PER_SEC)),dispatch_get_main_queue(),^{
-            UIAlertController *b=[UIAlertController alertControllerWithTitle:@"Intensité" message:@"Pourcentage de l'amplitude du stick droit uniquement. La vitesse de déplacement gauche se règle séparément." preferredStyle:UIAlertControllerStyleAlert];
-            [b addTextFieldWithConfigurationHandler:^(UITextField *field){ field.keyboardType=UIKeyboardTypeNumberPad; field.text=[NSString stringWithFormat:@"%ld",(long)strength]; }];
-            [b addAction:[UIAlertAction actionWithTitle:@"Annuler" style:UIAlertActionStyleCancel handler:nil]];
-            __weak UIAlertController *weakAlert=b;
-            [b addAction:[UIAlertAction actionWithTitle:@"Enregistrer" style:UIAlertActionStyleDefault handler:^(UIAlertAction *save){
-                NSString *raw=weakAlert.textFields.firstObject.text ?: @"";
-                NSScanner *scanner=[NSScanner scannerWithString:raw]; NSInteger n=0;
-                if ([scanner scanInteger:&n] && scanner.isAtEnd) [support configureTouchPatternsRight:right left:left strength:n];
-            }]];
-            [self presentViewController:b animated:YES completion:nil];
-        });
-    }]];
-    [a addAction:[UIAlertAction actionWithTitle:@"Tout désactiver" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action){
-        [support configureTouchPatternsRight:0 left:NO strength:strength];
-    }]];
-    [a addAction:[UIAlertAction actionWithTitle:@"Fermer" style:UIAlertActionStyleCancel handler:nil]];
-    [self presentViewController:a animated:YES completion:nil];
-}
-
-- (void)showTouchAimSettings {
-    NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
-    UIAlertController *a = [UIAlertController alertControllerWithTitle:@"Touch Aim" message:@"Select a mode or adjust sensitivity (0–100)." preferredStyle:UIAlertControllerStyleAlert];
-    [a addAction:[UIAlertAction actionWithTitle:@"Relative Touch Aim" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){ [d setBool:NO forKey:@"TouchAimFloating"]; }]];
-    [a addAction:[UIAlertAction actionWithTitle:@"Floating Stick" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){ [d setBool:YES forKey:@"TouchAimFloating"]; }]];
-    NSArray *names = @[@"Horizontal", @"Vertical", @"ADS Horizontal", @"ADS Vertical", @"ADS Smoothing", @"Smoothing", @"Acceleration"];
-    NSArray *keys = @[@"TouchAimH", @"TouchAimV", @"TouchAimADSH", @"TouchAimADSV", @"TouchAimADSSmooth", @"TouchAimSmooth", @"TouchAimAccel"];
-    double oldADS = [d objectForKey:@"TouchAimADS"] ? [d doubleForKey:@"TouchAimADS"] : 30;
-    double oldH = [d objectForKey:@"TouchAimH"] ? [d doubleForKey:@"TouchAimH"] : 60;
-    double oldV = [d objectForKey:@"TouchAimV"] ? [d doubleForKey:@"TouchAimV"] : 40;
-    NSNumber *oldSmooth = [d objectForKey:@"TouchAimSmooth"] ?: @15;
-    NSArray *defaults = @[@60,@40,@(oldH*oldADS/100),@(oldV*oldADS/100),oldSmooth,@15,@10];
-    for (NSUInteger i=0;i<keys.count;i++) {
-        [a addAction:[UIAlertAction actionWithTitle:names[i] style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.4*NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-                UIAlertController *b = [UIAlertController alertControllerWithTitle:names[i] message:@"Enter a value from 0 to 100" preferredStyle:UIAlertControllerStyleAlert];
-                [b addTextFieldWithConfigurationHandler:^(UITextField *f){ f.keyboardType=UIKeyboardTypeNumberPad; f.text=[([d objectForKey:keys[i]] ?: defaults[i]) stringValue]; }];
-                [b addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
-                [b addAction:[UIAlertAction actionWithTitle:@"Save" style:UIAlertActionStyleDefault handler:^(UIAlertAction *save){ [d setDouble:fmax(0,fmin(100,b.textFields.firstObject.text.doubleValue)) forKey:keys[i]]; }]];
-                [self presentViewController:b animated:YES completion:nil];
-            });
-        }]];
-    }
-    [a addAction:[UIAlertAction actionWithTitle:@"Reset" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){ for (NSString *key in keys) [d removeObjectForKey:key]; [d removeObjectForKey:@"TouchAimADS"]; [d setBool:NO forKey:@"TouchAimFloating"]; }]];
-    [a addAction:[UIAlertAction actionWithTitle:@"Close" style:UIAlertActionStyleCancel handler:nil]];
-    [self presentViewController:a animated:YES completion:nil];
-}
-#endif
-
-#if !TARGET_OS_TV
 - (void)showMNKBindingsPage:(NSUInteger)page {
     if (![_streamView isMNKMode] || !self.view.window) return;
     if (self.presentedViewController) {
@@ -671,119 +817,51 @@
     nav.modalPresentationStyle=UIModalPresentationFullScreen;
     [self presentViewController:nav animated:YES completion:nil];
 }
-- (void)showMNKMovementSettings {
-    NSUserDefaults *d=NSUserDefaults.standardUserDefaults;
-    NSString *key=@"MoonlightMNKMoveDeadZone";
-    UIAlertController *a=[UIAlertController alertControllerWithTitle:@"MNK Movement Settings"
-        message:@"Joystick dead zone: 0–80% of its radius. Default: 30%. Increase it if small finger movements trigger ZQSD/WASD. Diagonal filtering is always enabled."
-        preferredStyle:UIAlertControllerStyleAlert];
-    [a addTextFieldWithConfigurationHandler:^(UITextField *field){
-        field.keyboardType=UIKeyboardTypeNumberPad;
-        field.placeholder=@"Dead zone (%)";
-        field.text=[([d objectForKey:key] ?: @30) stringValue];
-    }];
-    [a addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
-    [a addAction:[UIAlertAction actionWithTitle:@"Reset" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){
-        [self->_streamView releaseTouchInputs];
-        [d removeObjectForKey:key];
-    }]];
-    __weak UIAlertController *weakAlert=a;
-    UIAlertAction *save=[UIAlertAction actionWithTitle:@"Save" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){
-        NSString *value=weakAlert.textFields.firstObject.text;
-        if (!value.length) return;
-        NSScanner *scanner=[NSScanner scannerWithString:value];
-        NSInteger percent=0;
-        if ([scanner scanInteger:&percent] && scanner.isAtEnd && percent>=0 && percent<=80) {
-            [self->_streamView releaseTouchInputs];
-            [d setInteger:percent forKey:key];
-        }
-    }];
-    [a addAction:save];
-    // Keep Save disabled until a valid value is entered.
-    UITextField *field=a.textFields.firstObject;
-    [field addTarget:self action:@selector(validateMNKDeadZoneField:) forControlEvents:UIControlEventEditingChanged];
-    [self presentViewController:a animated:YES completion:^{ [self validateMNKDeadZoneField:field]; }];
-}
-- (void)validateMNKDeadZoneField:(UITextField *)field {
-    UIAlertController *a=(UIAlertController *)self.presentedViewController;
-    if (![a isKindOfClass:UIAlertController.class] || a.textFields.firstObject!=field) return;
-    NSScanner *scanner=[NSScanner scannerWithString:field.text ?: @""];
-    NSInteger percent=0;
-    a.actions.lastObject.enabled=[scanner scanInteger:&percent] && scanner.isAtEnd && percent>=0 && percent<=80;
-}
-- (void)showMNKSensitivity {
-    NSUserDefaults *d=NSUserDefaults.standardUserDefaults;
-    UIAlertController *a=[UIAlertController alertControllerWithTitle:@"Mouse Sensitivity" message:@"Relative mouse movement multiplier (0.1–10). Default: 2.0 per axis." preferredStyle:UIAlertControllerStyleAlert];
-    for (NSString *key in @[@"MoonlightMNKH",@"MoonlightMNKV"]) {
-        [a addTextFieldWithConfigurationHandler:^(UITextField *field){ field.keyboardType=UIKeyboardTypeDecimalPad; field.placeholder=[key hasSuffix:@"H"]?@"Horizontal":@"Vertical"; field.text=[NSString stringWithFormat:@"%.2f",[d objectForKey:key]?[d doubleForKey:key]:2.0]; }];
-    }
-    [a addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
-    [a addAction:[UIAlertAction actionWithTitle:@"Reset" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){ [d removeObjectForKey:@"MoonlightMNKH"]; [d removeObjectForKey:@"MoonlightMNKV"]; }]];
-    __weak UIAlertController *weakAlert=a;
-    [a addAction:[UIAlertAction actionWithTitle:@"Save" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){
-        NSArray *keys=@[@"MoonlightMNKH",@"MoonlightMNKV"];
-        for (NSUInteger i=0;i<keys.count;i++) {
-            NSString *text=[weakAlert.textFields[i].text stringByReplacingOccurrencesOfString:@"," withString:@"."];
-            NSScanner *scanner=[NSScanner scannerWithString:text]; double value=0;
-            if ([scanner scanDouble:&value] && scanner.isAtEnd && value>=0.1 && value<=10) [d setDouble:value forKey:keys[i]];
-        }
-    }]];
-    [self presentViewController:a animated:YES completion:nil];
-}
 #endif
 
 - (void)edgeSwiped {
 #if !TARGET_OS_TV
-    if (_exitSwipeRecognizer.state != UIGestureRecognizerStateEnded || self.presentedViewController != nil) {
-        return;
-    }
+    if (_exitSwipeRecognizer.state!=UIGestureRecognizerStateEnded || self.presentedViewController || _touchSettingsNavigation) return;
+    [_controllerSupport setTouchPatternAvailable:NO];
     [_streamView releaseTouchInputs];
-    BOOL mnk=[_streamView isMNKMode];
-    BOOL full=[_streamView getCurrentOscState] == OnScreenControlsLevelFull;
-    UIAlertController *menu = [UIAlertController alertControllerWithTitle:@"Moonlight Touch"
-        message:[NSString stringWithFormat:@"Input: %@. Streaming continues while this menu is open.%@",mnk?@"Mouse & Keyboard":@"Controller",full?@"":@" Select Full on-screen controls in Moonlight settings to enable MNK."]
-        preferredStyle:UIAlertControllerStyleAlert];
-    [menu addAction:[UIAlertAction actionWithTitle:@"Resume Game" style:UIAlertActionStyleCancel handler:nil]];
-    if (full) {
-        [menu addAction:[UIAlertAction actionWithTitle:(mnk?@"Switch to Controller":@"Switch to Mouse & Keyboard") style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){
-            [self->_streamView setMNKMode:!mnk];
-        }]];
-        [menu addAction:[UIAlertAction actionWithTitle:@"Edit HUD" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
-            [self->_streamView beginHUDEditing];
-        }]];
+    TouchStreamSettingsController *panel=[[TouchStreamSettingsController alloc] initWithStyle:UITableViewStyleGrouped];
+    panel.page=TouchMenuHome; panel.streamView=_streamView; panel.support=_controllerSupport;
+    __weak StreamFrameViewController *weakSelf=self;
+    panel.finish=^(NSString *action) {
+        StreamFrameViewController *strongSelf=weakSelf;
+        if (!strongSelf || !strongSelf->_touchSettingsNavigation) return;
+        UINavigationController *nav=strongSelf->_touchSettingsNavigation;
+        strongSelf->_touchSettingsNavigation=nil;
+        [nav dismissViewControllerAnimated:YES completion:^{
+            if (strongSelf->_touchStreamEnded || !strongSelf.view.window ||
+                strongSelf.navigationController.topViewController!=strongSelf) return;
+            if ([action isEqualToString:@"disconnect"]) { [strongSelf returnToMainFrame]; return; }
+            BOOL available=UIApplication.sharedApplication.applicationState==UIApplicationStateActive &&
+                ![strongSelf->_streamView isMNKMode] &&
+                [strongSelf->_streamView getCurrentOscState]==OnScreenControlsLevelFull;
+            [strongSelf->_controllerSupport setTouchPatternAvailable:available];
+            if ([action isEqualToString:@"hud"]) [strongSelf->_streamView beginHUDEditing];
+            else if ([action isEqualToString:@"bindings"]) [strongSelf showMNKBindingsPage:0];
+        }];
+    };
+    UINavigationController *nav=[[UINavigationController alloc] initWithRootViewController:panel];
+    nav.modalPresentationStyle=UIModalPresentationFullScreen;
+    nav.navigationBar.barStyle=UIBarStyleBlack;
+    nav.navigationBar.translucent=NO;
+    nav.navigationBar.tintColor=[UIColor colorWithRed:.35 green:.74 blue:1 alpha:1];
+    nav.navigationBar.titleTextAttributes=@{NSForegroundColorAttributeName:UIColor.whiteColor};
+    if (@available(iOS 13.0,*)) {
+        nav.overrideUserInterfaceStyle=UIUserInterfaceStyleDark;
+        UINavigationBarAppearance *appearance=[[UINavigationBarAppearance alloc] init];
+        [appearance configureWithOpaqueBackground];
+        appearance.backgroundColor=[UIColor colorWithWhite:.10 alpha:1];
+        appearance.titleTextAttributes=@{NSForegroundColorAttributeName:UIColor.whiteColor};
+        nav.navigationBar.standardAppearance=appearance;
+        nav.navigationBar.scrollEdgeAppearance=appearance;
+        nav.navigationBar.compactAppearance=appearance;
     }
-    if (mnk) {
-        [menu addAction:[UIAlertAction actionWithTitle:@"Key Bindings" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(0.4*NSEC_PER_SEC)),dispatch_get_main_queue(),^{ [self showMNKBindingsPage:0]; });
-        }]];
-        [menu addAction:[UIAlertAction actionWithTitle:@"Mouse Sensitivity" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(0.4*NSEC_PER_SEC)),dispatch_get_main_queue(),^{ [self showMNKSensitivity]; });
-        }]];
-        [menu addAction:[UIAlertAction actionWithTitle:@"MNK Movement Settings" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(0.4*NSEC_PER_SEC)),dispatch_get_main_queue(),^{ [self showMNKMovementSettings]; });
-        }]];
-        BOOL azerty=[NSUserDefaults.standardUserDefaults boolForKey:@"MoonlightMNKAzerty"];
-        [menu addAction:[UIAlertAction actionWithTitle:(azerty?@"Movement: ZQSD (switch to WASD)":@"Movement: WASD (switch to ZQSD)") style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){
-            [NSUserDefaults.standardUserDefaults setBool:!azerty forKey:@"MoonlightMNKAzerty"];
-        }]];
-    } else {
-    if (full) {
-        BOOL active=_controllerSupport.touchRightPattern || _controllerSupport.touchLeftPatternEnabled;
-        [menu addAction:[UIAlertAction actionWithTitle:active?@"Assistances tactiles (ACTIVES)":@"Assistances tactiles (exp.)" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(0.4*NSEC_PER_SEC)),dispatch_get_main_queue(),^{ [self showTouchPatternSettings]; });
-        }]];
-    }
-    [menu addAction:[UIAlertAction actionWithTitle:@"Touch Aim Settings" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.4*NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ [self showTouchAimSettings]; });
-    }]];
-    [menu addAction:[UIAlertAction actionWithTitle:@"Movement Settings" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.4*NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ [self showMovementSettings]; });
-    }]];
-    }
-    [menu addAction:[UIAlertAction actionWithTitle:@"Disconnect" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action) {
-        [self returnToMainFrame];
-    }]];
-    [self presentViewController:menu animated:YES completion:nil];
+    _touchSettingsNavigation=nav;
+    [self presentViewController:nav animated:YES completion:nil];
 #else
     [self returnToMainFrame];
 #endif
@@ -792,6 +870,9 @@
 - (void) connectionStarted {
     Log(LOG_I, @"Connection started");
     dispatch_async(dispatch_get_main_queue(), ^{
+        #if !TARGET_OS_TV
+        self->_touchStreamEnded=NO;
+        #endif
         // Leave the spinner spinning until it's obscured by
         // the first frame of video.
         self->_stageLabel.hidden = YES;
@@ -800,6 +881,9 @@
         [self->_streamView showOnScreenControls];
         
         [self->_controllerSupport connectionEstablished];
+#if !TARGET_OS_TV
+        if (self->_touchSettingsNavigation) [self->_controllerSupport setTouchPatternAvailable:NO];
+#endif
         
         if (self->_settings.statsOverlay) {
             self->_statsUpdateTimer = [NSTimer scheduledTimerWithTimeInterval:1.0f
@@ -813,7 +897,17 @@
 
 - (void)connectionTerminated:(int)errorCode {
     Log(LOG_I, @"Connection terminated: %d", errorCode);
-    dispatch_async(dispatch_get_main_queue(), ^{ [self->_controllerSupport setTouchPatternAvailable:NO]; [self->_streamView releaseTouchInputs]; });
+    dispatch_async(dispatch_get_main_queue(), ^{
+#if !TARGET_OS_TV
+        self->_touchStreamEnded=YES;
+        if (self->_touchSettingsNavigation) {
+            [self->_touchSettingsNavigation dismissViewControllerAnimated:NO completion:nil];
+            self->_touchSettingsNavigation=nil;
+        }
+#endif
+        [self->_controllerSupport setTouchPatternAvailable:NO];
+        [self->_streamView releaseTouchInputs];
+    });
     
     unsigned int portFlags = LiGetPortFlagsFromTerminationErrorCode(errorCode);
     unsigned int portTestResults = LiTestClientConnectivity(CONN_TEST_SERVER, 443, portFlags);
