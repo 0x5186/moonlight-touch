@@ -15,11 +15,11 @@ static inline double TouchPatternUnit(double x) {
 }
 
 static inline TouchPatternAxes TouchPatternApply(
-    TouchPatternAxes manual, int rightMode, bool leftEnabled,
+    TouchPatternAxes manual, int rightMode, int leftMode,
     double strength, double elapsed,
     double leftStrength, double leftInterval, double leftElapsed)
 {
-    if ((!rightMode && !leftEnabled) || !isfinite(elapsed)) return manual;
+    if ((!rightMode && !leftMode) || !isfinite(elapsed)) return manual;
     double amplitude = isfinite(strength) ? fmax(0.0, fmin(0.20, strength)) : 0.0;
     double angle = 6.283185307179586 * 2.0 * fmax(0.0, elapsed);
     double x = cos(angle), y = sin(angle);
@@ -38,7 +38,7 @@ static inline TouchPatternAxes TouchPatternApply(
         manual.rx = (int16_t)lround(32767.0 * TouchPatternUnit(mx + a * x));
         manual.ry = (int16_t)lround(32767.0 * TouchPatternUnit(my + a * y));
     }
-    if (leftEnabled && isfinite(leftStrength) && isfinite(leftInterval) &&
+    if ((leftMode==1 || leftMode==2) && isfinite(leftStrength) && isfinite(leftInterval) &&
         isfinite(leftElapsed) && leftStrength > 0.0) {
         // Sustained analog deflection, with an independent duration for
         // each direction. No neutral dwell or dependency on touch events.
@@ -46,7 +46,8 @@ static inline TouchPatternAxes TouchPatternApply(
         if (manual.lx == 0 && manual.ly == 0) {
             double hold = fmax(0.1, fmin(3.0, leftInterval));
             double phase = fmod(fmax(0.0, leftElapsed), 2.0 * hold);
-            double direction = phase < hold ? 1.0 : -1.0;
+            // 1: held alternating directions; 2: smooth real-time trajectory.
+            double direction = leftMode==2 ? cos(3.141592653589793 * phase / hold) : (phase < hold ? 1.0 : -1.0);
             double magnitude = fmin(1.0, leftStrength);
             manual.lx = (int16_t)lround(32767.0 * magnitude * direction);
         }

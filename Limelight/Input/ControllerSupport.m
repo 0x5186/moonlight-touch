@@ -46,6 +46,8 @@ static const double MOUSE_SPEED_DIVISOR = 1.25;
     BOOL _touchPatternConnected;
     NSInteger _touchRightPattern;
     BOOL _touchLeftPatternEnabled;
+    BOOL _touchRealtimeMovementEnabled;
+    BOOL _touchMovementManualHeld;
     NSInteger _touchPatternStrength;
     NSInteger _touchMovementStrength;
     NSInteger _touchMovementIntervalMs;
@@ -335,6 +337,8 @@ static const double MOUSE_SPEED_DIVISOR = 1.25;
 
 -(NSInteger) touchRightPattern { return _touchRightPattern; }
 -(BOOL) touchLeftPatternEnabled { return _touchLeftPatternEnabled; }
+-(BOOL) touchRealtimeMovementEnabled { return _touchRealtimeMovementEnabled; }
+-(void) setTouchMovementManualHeld:(BOOL)held { _touchMovementManualHeld=held; }
 -(NSInteger) touchPatternStrength { return _touchPatternStrength; }
 -(NSInteger) touchMovementStrength { return _touchMovementStrength; }
 -(NSInteger) touchMovementIntervalMs { return _touchMovementIntervalMs; }
@@ -342,7 +346,7 @@ static const double MOUSE_SPEED_DIVISOR = 1.25;
 -(BOOL) touchPatternShouldRun {
     return _touchPatternConnected && _touchPatternAvailable &&
            _controllerNumbers==0 && !_oscController.mergedWithController &&
-           (_touchLeftPatternEnabled ||
+           (_touchLeftPatternEnabled || _touchRealtimeMovementEnabled ||
             (_touchRightPattern && (_oscController.lastLeftTrigger || _oscController.lastRightTrigger)));
 }
 
@@ -389,7 +393,16 @@ static const double MOUSE_SPEED_DIVISOR = 1.25;
     if (_touchMovementIntervalMs!=newInterval) _touchMovementStart=CACurrentMediaTime();
     _touchMovementStrength=newStrength;
     _touchMovementIntervalMs=newInterval;
+    if (enabled) _touchRealtimeMovementEnabled=NO;
     [self configureTouchPatternsRight:_touchRightPattern left:enabled strength:_touchPatternStrength];
+}
+
+-(void) configureTouchRealtimeMovementEnabled:(BOOL)enabled {
+    if (_touchRealtimeMovementEnabled!=enabled) _touchMovementStart=CACurrentMediaTime();
+    _touchRealtimeMovementEnabled=enabled;
+    [self configureTouchPatternsRight:_touchRightPattern
+                                 left:enabled?NO:_touchLeftPatternEnabled
+                             strength:_touchPatternStrength];
 }
 
 -(void) setTouchPatternAvailable:(BOOL)available {
@@ -443,7 +456,8 @@ static const double MOUSE_SPEED_DIVISOR = 1.25;
                 TouchPatternAxes axes={leftStickX,leftStickY,rightStickX,rightStickY};
                 int rightMode=(leftTrigger || rightTrigger)?(int)_touchRightPattern:0;
                 CFTimeInterval now=CACurrentMediaTime();
-                axes=TouchPatternApply(axes,rightMode,_touchLeftPatternEnabled,
+                int leftMode=_touchMovementManualHeld?0:(_touchRealtimeMovementEnabled?2:(_touchLeftPatternEnabled?1:0));
+                axes=TouchPatternApply(axes,rightMode,leftMode,
                                        _touchPatternStrength/100.0,
                                        now-_touchPatternStart,
                                        _touchMovementStrength/100.0,

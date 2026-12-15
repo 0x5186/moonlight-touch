@@ -1,6 +1,7 @@
 #include "../../Limelight/Input/TouchPatternMath.h"
 #include <assert.h>
 #include <stdio.h>
+#include <stdlib.h>
 
 int main(void) {
     TouchPatternAxes zero={0,0,0,0};
@@ -28,6 +29,10 @@ int main(void) {
     }
     assert(TouchPatternApply(zero,0,true,.05,0,1.0,.5,0).lx==32767);
     assert(TouchPatternApply(zero,0,true,0,0,.60,.5,0).lx==19660);
-    puts("600 time samples; interval, manual priority, independence, disabled mode and full-scale checks");
+    assert(TouchPatternApply(zero,0,2,.05,0,.60,.5,0).lx==19660);
+    assert(abs(TouchPatternApply(zero,0,2,.05,0,.60,.5,.25).lx)<=1);
+    assert(TouchPatternApply(zero,0,2,.05,0,.60,.5,.5).lx==-19660);
+    assert(TouchPatternApply(manual,0,2,.05,0,.60,.5,0).lx==manual.lx);
+    puts("600 time samples; interval, real-time trajectory, manual priority, independence and disabled mode");
     return 0;
 }

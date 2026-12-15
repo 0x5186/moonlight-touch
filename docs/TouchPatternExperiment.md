@@ -1,6 +1,6 @@
-# Experimental tactile input patterns
+# Tactile input settings
 
-Available in the in-stream Moonlight menu in full touchscreen controller mode. Both options are off at the start of each streaming session. This is an explicit input automation experiment, only for games that authorize it. It is not a modification of any game's aim-assist algorithm or anti-cheat.
+Available in the in-stream Moonlight menu in full touchscreen controller mode. Both options are off at the start of each streaming session. These are explicit input automation settings, only for games that authorize them. It is not a modification of any game's aim-assist algorithm or anti-cheat.
 
 - Right stick: circle, diamond, or alternating horizontal motion.
 - Left stick: optional continuous lateral movement, alternating sustained analog deflections without a neutral dwell, while the real movement stick is centered, independently of LT and RT. Actual movement takes priority.
@@ -10,3 +10,5 @@ Available in the in-stream Moonlight menu in full touchscreen controller mode. B
 - No physical controller or keyboard/mouse mode is altered. The timer stops when the gamepad mode is left, the stream ends, the app becomes inactive, or all applicable features are disabled. The left-stick mode continues during in-stream menus while enabled.
 
 The host normally receives ordinary controller packets. It cannot reliably establish whether the originating device is a touchscreen from the stick pattern or the Xbox device type. A game's official policy for this feature needs an authenticated server-side entitlement; a client assertion or device name alone is not adequate. No anti-cheat exemption is implemented by this branch.
+
+The left-stick real-time mode is a separate, smooth trajectory that runs without touches or triggers. It is mutually exclusive with the held alternating movement mode and shares the movement speed and interval. Both pause while settings are open or the player holds the left joystick. Each of the 16 HUD buttons can require a double tap, with a completed first tap and a second press within 300 ms. This is separate from the existing stick-click shortcuts.

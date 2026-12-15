@@ -378,7 +378,7 @@ static const double X1_MOUSE_SPEED_DIVISOR = 2.5;
     }
 #endif
     
-    if (![onScreenControls handleTouchDownEvent:touches]) {
+    if (![onScreenControls handleTouchDownEvent:touches] && [onScreenControls getLevel]!=OnScreenControlsLevelFull) {
         // We still inform the touch handler even if we're going trigger the
         // keyboard activation gesture. This is important to ensure the touch
         // handler has a consistent view of touch events to correctly suppress
@@ -577,7 +577,7 @@ static const double X1_MOUSE_SPEED_DIVISOR = 2.5;
     
     hasUserInteracted = YES;
     
-    if (![onScreenControls handleTouchMovedEvent:touches]) {
+    if (![onScreenControls handleTouchMovedEvent:touches] && [onScreenControls getLevel]!=OnScreenControlsLevelFull) {
         [touchHandler touchesMoved:touches withEvent:event];
     }
 }
@@ -644,14 +644,15 @@ static const double X1_MOUSE_SPEED_DIVISOR = 2.5;
     }
 #endif
     
-    if (![onScreenControls handleTouchUpEvent:touches]) {
+    if (![onScreenControls handleTouchUpEvent:touches] && [onScreenControls getLevel]!=OnScreenControlsLevelFull) {
         [touchHandler touchesEnded:touches withEvent:event];
     }
 }
 
 - (void)touchesCancelled:(NSSet *)touches withEvent:(UIEvent *)event {
     [onScreenControls handleTouchUpEvent:touches];
-    if (![onScreenControls isMNKMode]) [touchHandler touchesCancelled:touches withEvent:event];
+    if (![onScreenControls isMNKMode] && [onScreenControls getLevel]!=OnScreenControlsLevelFull)
+        [touchHandler touchesCancelled:touches withEvent:event];
     [self handleMouseButtonEvent:BUTTON_ACTION_RELEASE
                       forTouches:touches
                        withEvent:event];

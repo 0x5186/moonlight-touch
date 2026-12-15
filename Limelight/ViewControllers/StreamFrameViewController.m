@@ -170,7 +170,7 @@
 @end
 
 typedef NS_ENUM(NSInteger, TouchMenuPage) {
-    TouchMenuHome, TouchMenuAim, TouchMenuMovement, TouchMenuPatterns, TouchMenuMouse
+    TouchMenuHome, TouchMenuAim, TouchMenuMovement, TouchMenuPatterns, TouchMenuMouse, TouchMenuButtons
 };
 
 // A normal scrollable settings screen, not an alert. Every control updates
@@ -210,7 +210,10 @@ typedef NS_ENUM(NSInteger, TouchMenuPage) {
         } else {
             [main addObject:[self item:@"aim" title:@"Sensibilité de la caméra" detail:@"Visée, fluidité et accélération." kind:@"link"]];
             [main addObject:[self item:@"move" title:@"Joystick de déplacement" detail:@"Zone morte et vitesse maximale." kind:@"link"]];
-            if (full) [main addObject:[self item:@"patterns" title:@"Assistances tactiles (exp.)" detail:@"Réglages expérimentaux déjà disponibles." kind:@"link"]];
+            if (full) {
+                [main addObject:[self item:@"patterns" title:@"Assistances tactiles" detail:@"Réglages des sticks virtuels." kind:@"link"]];
+                [main addObject:[self item:@"buttons" title:@"Activation des boutons" detail:@"Simple appui ou double tap, bouton par bouton." kind:@"link"]];
+            }
         }
         return @[[self group:@"Contrôles" rows:main],
                  [self group:@"Session" rows:@[[self item:@"disconnect" title:@"Déconnexion" detail:@"Arrêter le streaming." kind:@"danger"]]]];
@@ -218,7 +221,8 @@ typedef NS_ENUM(NSInteger, TouchMenuPage) {
     if (self.page==TouchMenuPatterns) {
         return @[
             [self group:@"Stick gauche" rows:@[
-                [self item:@"leftEnabled" title:@"Déplacement continu" detail:@"Activer ou désactiver la fonction." kind:@"switch"],
+                [self item:@"leftEnabled" title:@"Déplacement continu" detail:@"Alterne les directions par intervalle." kind:@"switch"],
+                [self item:@"realtimeEnabled" title:@"Continu – temps réel" detail:@"Mouvement progressif autonome, sans appui. Remplace le mode par intervalle." kind:@"switch"],
                 [self slider:@"leftInterval" title:@"Intervalle" detail:@"Durée de chaque direction." min:100 max:3000 step:50 fallback:500 unit:@" ms"],
                 [self slider:@"leftStrength" title:@"Vitesse" detail:@"Inclinaison du joystick gauche virtuel." min:1 max:100 step:1 fallback:60 unit:@" %"]]],
             [self group:@"Stick droit" rows:@[
@@ -226,6 +230,17 @@ typedef NS_ENUM(NSInteger, TouchMenuPage) {
                 [self slider:@"rightStrength" title:@"Intensité" detail:@"Amplitude du stick droit." min:1 max:20 step:1 fallback:5 unit:@" %"]]],
             [self group:@"Session" rows:@[[self item:@"disablePatterns" title:@"Tout désactiver" detail:@"Les options restent désactivées au début de chaque session." kind:@"danger"]]]
         ];
+    }
+    if (self.page==TouchMenuButtons) {
+        NSMutableArray *rows=[NSMutableArray array];
+        NSArray *slots=@[@"A",@"B",@"X",@"Y",@"Up",@"Down",@"Left",@"Right",@"LB",@"RB",@"LT",@"RT",@"L3",@"R3",@"Start",@"Select"];
+        NSArray *titles=@[@"A",@"B",@"X",@"Y",@"Croix : haut",@"Croix : bas",@"Croix : gauche",@"Croix : droite",@"LB (L1)",@"RB (R1)",@"LT (L2)",@"RT (R2)",@"L3",@"R3",@"Start",@"Select"];
+        for (NSUInteger i=0;i<slots.count;i++) {
+            [rows addObject:[self item:[@"TouchDoubleTap." stringByAppendingString:slots[i]]
+                title:titles[i] detail:nil kind:@"switch"]];
+        }
+        return @[[self group:@"Double tap par bouton" rows:rows],
+                 [self group:@"Réinitialisation" rows:@[[self item:@"resetButtons" title:@"Tout remettre en appui simple" detail:nil kind:@"danger"]]]];
     }
     if (self.page==TouchMenuAim) {
         double h=[d objectForKey:@"TouchAimH"]?[d doubleForKey:@"TouchAimH"]:60;
@@ -270,7 +285,7 @@ typedef NS_ENUM(NSInteger, TouchMenuPage) {
 }
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title=@[@"Moonlight Touch",@"Sensibilité",@"Déplacement",@"Assistances tactiles",@"Clavier / souris"][self.page];
+    self.title=@[@"Moonlight Touch",@"Sensibilité",@"Déplacement",@"Assistances tactiles",@"Clavier / souris",@"Activation des boutons"][self.page];
     self.navigationItem.rightBarButtonItem=[[UIBarButtonItem alloc] initWithTitle:@"Reprendre" style:UIBarButtonItemStyleDone target:self action:@selector(resume)];
     self.navigationItem.backBarButtonItem=[[UIBarButtonItem alloc] initWithTitle:@"Retour" style:UIBarButtonItemStylePlain target:nil action:nil];
     self.tableView.rowHeight=UITableViewAutomaticDimension;
@@ -296,7 +311,8 @@ typedef NS_ENUM(NSInteger, TouchMenuPage) {
 - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section { return self.sections[section][@"title"]; }
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
     if (self.page==TouchMenuHome && section==0) return @"Les réglages s'appliquent immédiatement. Le streaming reste connecté.";
-    if (self.page==TouchMenuPatterns && section==0) return @"Options expérimentales : uniquement dans les jeux qui les autorisent. Les entrées automatiques sont suspendues pendant ce menu.";
+    if (self.page==TouchMenuPatterns && section==0) return @"Les deux modes gauche sont exclusifs. À utiliser dans les jeux qui autorisent ces entrées. Suspendus pendant les réglages.";
+    if (self.page==TouchMenuButtons && section==0) return @"ON : premier appui ignoré, deuxième appui dans les 300 ms. OFF : appui simple. Maintien possible au deuxième appui.";
     return nil;
 }
 - (void)tableView:(UITableView *)tableView willDisplayHeaderView:(UIView *)view forSection:(NSInteger)section {
@@ -312,6 +328,7 @@ typedef NS_ENUM(NSInteger, TouchMenuPage) {
 - (double)valueForRow:(NSDictionary *)row {
     NSString *key=row[@"key"];
     if ([key isEqualToString:@"leftEnabled"]) return self.support.touchLeftPatternEnabled;
+    if ([key isEqualToString:@"realtimeEnabled"]) return self.support.touchRealtimeMovementEnabled;
     if ([key isEqualToString:@"leftInterval"]) return self.support.touchMovementIntervalMs;
     if ([key isEqualToString:@"leftStrength"]) return self.support.touchMovementStrength;
     if ([key isEqualToString:@"rightStrength"]) return self.support.touchPatternStrength;
@@ -325,7 +342,13 @@ typedef NS_ENUM(NSInteger, TouchMenuPage) {
 }
 - (void)setValue:(double)value key:(NSString *)key {
     ControllerSupport *support=self.support;
-    if ([key isEqualToString:@"leftEnabled"]) [support configureTouchMovementEnabled:value>0 strength:support.touchMovementStrength intervalMs:support.touchMovementIntervalMs];
+    if ([key isEqualToString:@"leftEnabled"]) {
+        [support configureTouchMovementEnabled:value>0 strength:support.touchMovementStrength intervalMs:support.touchMovementIntervalMs];
+        [self reloadPage];
+    } else if ([key isEqualToString:@"realtimeEnabled"]) {
+        [support configureTouchRealtimeMovementEnabled:value>0];
+        [self reloadPage];
+    }
     else if ([key isEqualToString:@"leftInterval"]) [support configureTouchMovementEnabled:support.touchLeftPatternEnabled strength:support.touchMovementStrength intervalMs:(NSInteger)value];
     else if ([key isEqualToString:@"leftStrength"]) [support configureTouchMovementEnabled:support.touchLeftPatternEnabled strength:(NSInteger)value intervalMs:support.touchMovementIntervalMs];
     else if ([key isEqualToString:@"rightStrength"]) [support configureTouchPatternsRight:support.touchRightPattern left:support.touchLeftPatternEnabled strength:(NSInteger)value];
@@ -430,9 +453,11 @@ typedef NS_ENUM(NSInteger, TouchMenuPage) {
     else if ([key isEqualToString:@"move"]) [self openPage:TouchMenuMovement];
     else if ([key isEqualToString:@"patterns"]) [self openPage:TouchMenuPatterns];
     else if ([key isEqualToString:@"mouse"]) [self openPage:TouchMenuMouse];
+    else if ([key isEqualToString:@"buttons"]) [self openPage:TouchMenuButtons];
     else if ([key isEqualToString:@"hud"] || [key isEqualToString:@"bindings"] || [key isEqualToString:@"disconnect"]) {
         if (self.finish) self.finish(key);
     } else if ([key isEqualToString:@"disablePatterns"]) {
+        [self.support configureTouchRealtimeMovementEnabled:NO];
         [self.support configureTouchPatternsRight:0 left:NO strength:self.support.touchPatternStrength];
         [self reloadPage];
     } else if ([key hasPrefix:@"reset"]) {
@@ -440,6 +465,10 @@ typedef NS_ENUM(NSInteger, TouchMenuPage) {
         if ([key isEqualToString:@"resetAim"]) keys=@[@"TouchAimH",@"TouchAimV",@"TouchAimADS",@"TouchAimADSH",@"TouchAimADSV",@"TouchAimSmooth",@"TouchAimADSSmooth",@"TouchAimAccel",@"TouchAimFloating"];
         else if ([key isEqualToString:@"resetMove"]) keys=@[@"TouchMoveSaturation",@"TouchMoveDeadZone"];
         else if ([key isEqualToString:@"resetMouse"]) keys=@[@"MoonlightMNKH",@"MoonlightMNKV",@"MoonlightMNKMoveDeadZone",@"MoonlightMNKAzerty"];
+        if ([key isEqualToString:@"resetButtons"]) {
+            for (NSString *slot in @[@"A",@"B",@"X",@"Y",@"Up",@"Down",@"Left",@"Right",@"LB",@"RB",@"LT",@"RT",@"L3",@"R3",@"Start",@"Select"])
+                [NSUserDefaults.standardUserDefaults removeObjectForKey:[@"TouchDoubleTap." stringByAppendingString:slot]];
+        }
         for (NSString *k in keys) [NSUserDefaults.standardUserDefaults removeObjectForKey:k];
         [self reloadPage];
     }

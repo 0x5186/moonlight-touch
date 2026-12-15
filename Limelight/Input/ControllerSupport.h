@@ -31,6 +31,9 @@
 // Session-only, explicit virtual HUD input experiment.
 @property (nonatomic, readonly) NSInteger touchRightPattern;
 @property (nonatomic, readonly) BOOL touchLeftPatternEnabled;
+@property (nonatomic, readonly) BOOL touchRealtimeMovementEnabled;
+-(void) configureTouchRealtimeMovementEnabled:(BOOL)enabled;
+-(void) setTouchMovementManualHeld:(BOOL)held;
 @property (nonatomic, readonly) NSInteger touchPatternStrength;
 @property (nonatomic, readonly) NSInteger touchMovementStrength;
 @property (nonatomic, readonly) NSInteger touchMovementIntervalMs;

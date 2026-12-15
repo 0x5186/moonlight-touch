@@ -95,6 +95,9 @@
     ControllerSupport *_controllerSupport;
     Controller *_controller;
     NSMutableArray* _deadTouches;
+    NSMapTable<UITouch *, NSDictionary *> *_buttonTapCandidates;
+    NSMutableDictionary<NSString *, NSNumber *> *_buttonLastTap;
+    NSString *_dpadAuthorizedSlot;
     BOOL _swapABXY;
     UIView *_hudEditor;
     NSMutableDictionary *_hudDraft;
@@ -163,6 +166,8 @@ static float L3_Y;
     _controllerSupport = controllerSupport;
     _controller = [controllerSupport getOscController];
     _deadTouches = [[NSMutableArray alloc] init];
+    _buttonTapCandidates=[NSMapTable strongToStrongObjectsMapTable];
+    _buttonLastTap=[NSMutableDictionary dictionary];
     _mnkButtons = [NSMapTable strongToStrongObjectsMapTable];
     _mnkHeld = [NSMutableDictionary dictionary];
     _mnkDirections = [NSSet set];
@@ -1068,6 +1073,9 @@ static float L3_Y;
     return YES;
 }
 - (void)releaseTouchInputs {
+    [_buttonTapCandidates removeAllObjects]; [_buttonLastTap removeAllObjects];
+    _dpadAuthorizedSlot=nil;
+    [_controllerSupport setTouchMovementManualHeld:NO];
     if (_mnkMode) {
         NSArray *held=[_mnkHeld.allKeys copy];
         for (NSNumber *code in held) {
@@ -1151,6 +1159,43 @@ static float L3_Y;
     });
 }
 
+// The setting is per HUD slot, not UIKit's global tapCount. A completed
+// short first tap on the same slot is required before a second press.
+- (BOOL)buttonNeedsDoubleTap:(NSString *)slot {
+    return _level==OnScreenControlsLevelFull &&
+        [NSUserDefaults.standardUserDefaults boolForKey:[@"TouchDoubleTap." stringByAppendingString:slot]];
+}
+- (BOOL)allowButtonDown:(NSString *)slot touch:(UITouch *)touch owner:(UITouch *)owner {
+    if (owner) { if (![_deadTouches containsObject:touch]) [_deadTouches addObject:touch]; return NO; }
+    if (![self buttonNeedsDoubleTap:slot]) return YES;
+    for (NSDictionary *candidate in _buttonTapCandidates.objectEnumerator) {
+        if ([candidate[@"slot"] isEqualToString:slot]) {
+            if (![_deadTouches containsObject:touch]) [_deadTouches addObject:touch];
+            return NO;
+        }
+    }
+    NSNumber *last=_buttonLastTap[slot];
+    double gap=last?touch.timestamp-last.doubleValue:1;
+    [_buttonLastTap removeObjectForKey:slot];
+    if (last && gap>=0 && gap<=0.300) return YES;
+    [_buttonTapCandidates setObject:@{@"slot":slot,@"time":@(touch.timestamp),
+        @"point":[NSValue valueWithCGPoint:[touch locationInView:_view]]} forKey:touch];
+    if (![_deadTouches containsObject:touch]) [_deadTouches addObject:touch];
+    return NO;
+}
+- (void)trackButtonTap:(UITouch *)touch ending:(BOOL)ending {
+    NSDictionary *candidate=[_buttonTapCandidates objectForKey:touch];
+    if (!candidate) return;
+    CGPoint origin=[candidate[@"point"] CGPointValue], p=[touch locationInView:_view];
+    double duration=touch.timestamp-[candidate[@"time"] doubleValue];
+    BOOL valid=duration>=0 && duration<=0.25 && hypot(p.x-origin.x,p.y-origin.y)<=12;
+    if (ending || !valid) {
+        [_buttonTapCandidates removeObjectForKey:touch];
+        if (ending && valid && touch.phase==UITouchPhaseEnded)
+            _buttonLastTap[candidate[@"slot"]]=@(touch.timestamp);
+    }
+}
+
 - (BOOL) handleTouchMovedEvent:touches {
     if (_mnkMode) return [self mnkTouchMoved:touches];
     BOOL updated = false;
@@ -1162,6 +1207,7 @@ static float L3_Y;
     float lsMaxY = lsCenter.y + ry, lsMinY = lsCenter.y - ry;
     
     for (UITouch* touch in touches) {
+        [self trackButtonTap:touch ending:NO];
         CGPoint touchLocation = [touch locationInView:_view];
         float xLoc = touchLocation.x;
         float yLoc = touchLocation.y;
@@ -1235,17 +1281,22 @@ static float L3_Y;
             [_controllerSupport clearButtonFlag:_controller
                                           flags:UP_FLAG | DOWN_FLAG | LEFT_FLAG | RIGHT_FLAG];
             
+            updated = true; // also publish neutral when sliding off the pad
             // Allow the user to slide their finger to another d-pad button
-            if ([_upButton.presentationLayer hitTest:touchLocation]) {
+            if ([_upButton.presentationLayer hitTest:touchLocation] &&
+                (![self buttonNeedsDoubleTap:@"Up"] || [_dpadAuthorizedSlot isEqualToString:@"Up"])) {
                 [_controllerSupport setButtonFlag:_controller flags:UP_FLAG];
                 updated = true;
-            } else if ([_downButton.presentationLayer hitTest:touchLocation]) {
+            } else if ([_downButton.presentationLayer hitTest:touchLocation] &&
+                (![self buttonNeedsDoubleTap:@"Down"] || [_dpadAuthorizedSlot isEqualToString:@"Down"])) {
                 [_controllerSupport setButtonFlag:_controller flags:DOWN_FLAG];
                 updated = true;
-            } else if ([_leftButton.presentationLayer hitTest:touchLocation]) {
+            } else if ([_leftButton.presentationLayer hitTest:touchLocation] &&
+                (![self buttonNeedsDoubleTap:@"Left"] || [_dpadAuthorizedSlot isEqualToString:@"Left"])) {
                 [_controllerSupport setButtonFlag:_controller flags:LEFT_FLAG];
                 updated = true;
-            } else if ([_rightButton.presentationLayer hitTest:touchLocation]) {
+            } else if ([_rightButton.presentationLayer hitTest:touchLocation] &&
+                (![self buttonNeedsDoubleTap:@"Right"] || [_dpadAuthorizedSlot isEqualToString:@"Right"])) {
                 [_controllerSupport setButtonFlag:_controller flags:RIGHT_FLAG];
                 updated = true;
             }
@@ -1283,7 +1334,7 @@ static float L3_Y;
     if (updated) {
         [_controllerSupport updateFinished:_controller];
     }
-    return updated || buttonTouch;
+    return _level==OnScreenControlsLevelFull || updated || buttonTouch;
 }
 
 - (BOOL)handleTouchDownEvent:touches {
@@ -1294,62 +1345,81 @@ static float L3_Y;
         CGPoint touchLocation = [touch locationInView:_view];
         
         if (_aButton.superlayer != nil && [_aButton.presentationLayer hitTest:touchLocation]) {
+            if (![self allowButtonDown:@"A" touch:touch owner:_aTouch]) continue;
             [_controllerSupport setButtonFlag:_controller flags:A_FLAG];
             _aTouch = touch;
             updated = true;
         } else if (_bButton.superlayer != nil && [_bButton.presentationLayer hitTest:touchLocation]) {
+            if (![self allowButtonDown:@"B" touch:touch owner:_bTouch]) continue;
             [_controllerSupport setButtonFlag:_controller flags:B_FLAG];
             _bTouch = touch;
             updated = true;
         } else if (_xButton.superlayer != nil && [_xButton.presentationLayer hitTest:touchLocation]) {
+            if (![self allowButtonDown:@"X" touch:touch owner:_xTouch]) continue;
             [_controllerSupport setButtonFlag:_controller flags:X_FLAG];
             _xTouch = touch;
             updated = true;
         } else if (_yButton.superlayer != nil && [_yButton.presentationLayer hitTest:touchLocation]) {
+            if (![self allowButtonDown:@"Y" touch:touch owner:_yTouch]) continue;
             [_controllerSupport setButtonFlag:_controller flags:Y_FLAG];
             _yTouch = touch;
             updated = true;
         } else if (_upButton.superlayer != nil && [_upButton.presentationLayer hitTest:touchLocation]) {
+            if (![self allowButtonDown:@"Up" touch:touch owner:_dpadTouch]) continue;
+            _dpadAuthorizedSlot=@"Up";
             [_controllerSupport setButtonFlag:_controller flags:UP_FLAG];
             _dpadTouch = touch;
             updated = true;
         } else if (_downButton.superlayer != nil && [_downButton.presentationLayer hitTest:touchLocation]) {
+            if (![self allowButtonDown:@"Down" touch:touch owner:_dpadTouch]) continue;
+            _dpadAuthorizedSlot=@"Down";
             [_controllerSupport setButtonFlag:_controller flags:DOWN_FLAG];
             _dpadTouch = touch;
             updated = true;
         } else if (_leftButton.superlayer != nil && [_leftButton.presentationLayer hitTest:touchLocation]) {
+            if (![self allowButtonDown:@"Left" touch:touch owner:_dpadTouch]) continue;
+            _dpadAuthorizedSlot=@"Left";
             [_controllerSupport setButtonFlag:_controller flags:LEFT_FLAG];
             _dpadTouch = touch;
             updated = true;
         } else if (_rightButton.superlayer != nil && [_rightButton.presentationLayer hitTest:touchLocation]) {
+            if (![self allowButtonDown:@"Right" touch:touch owner:_dpadTouch]) continue;
+            _dpadAuthorizedSlot=@"Right";
             [_controllerSupport setButtonFlag:_controller flags:RIGHT_FLAG];
             _dpadTouch = touch;
             updated = true;
         } else if (_startButton.superlayer != nil && [_startButton.presentationLayer hitTest:touchLocation]) {
+            if (![self allowButtonDown:@"Start" touch:touch owner:_startTouch]) continue;
             [_controllerSupport setButtonFlag:_controller flags:PLAY_FLAG];
             _startTouch = touch;
             updated = true;
         } else if (_selectButton.superlayer != nil && [_selectButton.presentationLayer hitTest:touchLocation]) {
+            if (![self allowButtonDown:@"Select" touch:touch owner:_selectTouch]) continue;
             [_controllerSupport setButtonFlag:_controller flags:BACK_FLAG];
             _selectTouch = touch;
             updated = true;
         } else if (_l1Button.superlayer != nil && [_l1Button.presentationLayer hitTest:touchLocation]) {
+            if (![self allowButtonDown:@"LB" touch:touch owner:_l1Touch]) continue;
             [_controllerSupport setButtonFlag:_controller flags:LB_FLAG];
             _l1Touch = touch;
             updated = true;
         } else if (_r1Button.superlayer != nil && [_r1Button.presentationLayer hitTest:touchLocation]) {
+            if (![self allowButtonDown:@"RB" touch:touch owner:_r1Touch]) continue;
             [_controllerSupport setButtonFlag:_controller flags:RB_FLAG];
             _r1Touch = touch;
             updated = true;
         } else if (_l2Button.superlayer != nil && [_l2Button.presentationLayer hitTest:touchLocation]) {
+            if (![self allowButtonDown:@"LT" touch:touch owner:_l2Touch]) continue;
             [_controllerSupport updateLeftTrigger:_controller left:0xFF];
             _l2Touch = touch;
             updated = true;
         } else if (_r2Button.superlayer != nil && [_r2Button.presentationLayer hitTest:touchLocation]) {
+            if (![self allowButtonDown:@"RT" touch:touch owner:_r2Touch]) continue;
             [_controllerSupport updateRightTrigger:_controller right:0xFF];
             _r2Touch = touch;
             updated = true;
         } else if (_l3Button.superlayer != nil && [_l3Button.presentationLayer hitTest:touchLocation]) {
+            if (![self allowButtonDown:@"L3" touch:touch owner:_l3Touch]) continue;
             if (l3Set) {
                 [_controllerSupport clearButtonFlag:_controller flags:LS_CLK_FLAG];
                 _l3Button.borderWidth = 0.0f;
@@ -1361,6 +1431,7 @@ static float L3_Y;
             _l3Touch = touch;
             updated = true;
         } else if (_r3Button.superlayer != nil && [_r3Button.presentationLayer hitTest:touchLocation]) {
+            if (![self allowButtonDown:@"R3" touch:touch owner:_r3Touch]) continue;
             if (r3Set) {
                 [_controllerSupport clearButtonFlag:_controller flags:RS_CLK_FLAG];
                 _r3Button.borderWidth = 0.0f;
@@ -1382,6 +1453,7 @@ static float L3_Y;
                 }
             }
             _lsTouch = touch;
+            [_controllerSupport setTouchMovementManualHeld:YES];
             stickTouch = true;
         } else if (_rightStick.superlayer != nil && _rsTouch == nil &&
                    touchLocation.x >= CGRectGetMidX(_view.bounds)) {
@@ -1400,7 +1472,7 @@ static float L3_Y;
     if (updated) {
         [_controllerSupport updateFinished:_controller];
     }
-    return updated || stickTouch;
+    return _level==OnScreenControlsLevelFull || updated || stickTouch;
 }
 
 - (BOOL)handleTouchUpEvent:touches {
@@ -1408,6 +1480,7 @@ static float L3_Y;
     BOOL updated = false;
     BOOL touched = false;
     for (UITouch* touch in touches) {
+        [self trackButtonTap:touch ending:YES];
         if (touch == _rsTouch && (touch == _aTouch || touch == _bTouch || touch == _xTouch || touch == _yTouch || touch == _dpadTouch || touch == _startTouch || touch == _selectTouch || touch == _l1Touch || touch == _r1Touch || touch == _l2Touch || touch == _r2Touch || touch == _l3Touch || touch == _r3Touch)) {
             _rsTouch = nil;
             [self resetRelativeAim];
@@ -1434,6 +1507,7 @@ static float L3_Y;
             [_controllerSupport clearButtonFlag:_controller
                                           flags:UP_FLAG | DOWN_FLAG | LEFT_FLAG | RIGHT_FLAG];
             _dpadTouch = nil;
+            _dpadAuthorizedSlot=nil;
             updated = true;
         } else if (touch == _startTouch) {
             [_controllerSupport clearButtonFlag:_controller flags:PLAY_FLAG];
@@ -1472,6 +1546,7 @@ static float L3_Y;
             [_controllerSupport clearButtonFlag:_controller flags:LS_CLK_FLAG];
             l3TouchStart = [NSDate date];
             _lsTouch = nil;
+            [_controllerSupport setTouchMovementManualHeld:NO];
             updated = true;
         } else if (touch == _rsTouch) {
             _rightStick.frame = CGRectMake(RS_CENTER_X - STICK_INNER_SIZE / 2, RS_CENTER_Y - STICK_INNER_SIZE / 2, STICK_INNER_SIZE, STICK_INNER_SIZE);
@@ -1498,7 +1573,7 @@ static float L3_Y;
         [_controllerSupport updateFinished:_controller];
     }
     
-    return updated || touched;
+    return _level==OnScreenControlsLevelFull || updated || touched;
 }
 
 - (BOOL) isInDeadZone:(UITouch*) touch {
