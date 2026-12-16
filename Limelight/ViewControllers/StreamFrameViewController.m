@@ -364,7 +364,7 @@ typedef NS_ENUM(NSInteger, TouchMenuPage) {
                 [self slider:@"recoilStrength" title:@"Intensité du recul" detail:@"Amplitude de la correction verticale. À adapter à ton jeu." min:0 max:30 step:1 fallback:5 unit:@" %"],
                 [self item:@"jitterEnabled" title:@"Jitter" detail:@"Oscillation horizontale pendant le tir." kind:@"switch"],
                 [self slider:@"jitterStrength" title:@"Intensité du jitter" detail:@"Amplitude de l'oscillation, indépendante du recul." min:0 max:20 step:1 fallback:3 unit:@" %"]]],
-            [self group:@"Session" rows:@[[self item:@"disablePatterns" title:@"Tout désactiver" detail:@"Les options restent désactivées au début de chaque session." kind:@"danger"]]]
+            [self group:@"Session" rows:@[[self item:@"disablePatterns" title:@"Tout désactiver" detail:@"Désactivées au début de la session, sauf si un profil automatique les restaure." kind:@"danger"]]]
         ];
     }
     if (self.page==TouchMenuButtons) {
