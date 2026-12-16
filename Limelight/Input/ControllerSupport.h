@@ -34,6 +34,11 @@
 @property (nonatomic, readonly) BOOL touchRealtimeMovementEnabled;
 -(void) configureTouchRealtimeMovementEnabled:(BOOL)enabled;
 -(void) setTouchMovementManualHeld:(BOOL)held;
+@property (nonatomic, readonly) BOOL touchRecoilEnabled;
+@property (nonatomic, readonly) BOOL touchJitterEnabled;
+@property (nonatomic, readonly) NSInteger touchRecoilStrength;
+@property (nonatomic, readonly) NSInteger touchJitterStrength;
+-(void) configureTouchRecoil:(BOOL)recoil strength:(NSInteger)recoilStrength jitter:(BOOL)jitter intensity:(NSInteger)jitterStrength;
 @property (nonatomic, readonly) NSInteger touchPatternStrength;
 @property (nonatomic, readonly) NSInteger touchMovementStrength;
 @property (nonatomic, readonly) NSInteger touchMovementIntervalMs;

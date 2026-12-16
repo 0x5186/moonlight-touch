@@ -49,6 +49,10 @@ static const double MOUSE_SPEED_DIVISOR = 1.25;
     BOOL _touchRealtimeMovementEnabled;
     BOOL _touchMovementManualHeld;
     NSInteger _touchPatternStrength;
+    BOOL _touchRecoilEnabled, _touchJitterEnabled;
+    NSInteger _touchRecoilStrength, _touchJitterStrength;
+    CFTimeInterval _touchFireStart;
+    BOOL _touchFireWasActive;
     NSInteger _touchMovementStrength;
     NSInteger _touchMovementIntervalMs;
     CFTimeInterval _touchMovementStart;
@@ -340,6 +344,19 @@ static const double MOUSE_SPEED_DIVISOR = 1.25;
 -(BOOL) touchRealtimeMovementEnabled { return _touchRealtimeMovementEnabled; }
 -(void) setTouchMovementManualHeld:(BOOL)held { _touchMovementManualHeld=held; }
 -(NSInteger) touchPatternStrength { return _touchPatternStrength; }
+-(BOOL) touchRecoilEnabled { return _touchRecoilEnabled; }
+-(BOOL) touchJitterEnabled { return _touchJitterEnabled; }
+-(NSInteger) touchRecoilStrength { return _touchRecoilStrength; }
+-(NSInteger) touchJitterStrength { return _touchJitterStrength; }
+-(void) configureTouchRecoil:(BOOL)recoil strength:(NSInteger)recoilStrength jitter:(BOOL)jitter intensity:(NSInteger)jitterStrength {
+    BOOL wasActive=_touchPatternTimer.isValid;
+    _touchRecoilEnabled=recoil;
+    _touchJitterEnabled=jitter;
+    _touchRecoilStrength=MAX(0,MIN(30,recoilStrength));
+    _touchJitterStrength=MAX(0,MIN(20,jitterStrength));
+    [self refreshTouchPatternTimer];
+    if ((wasActive || _touchPatternTimer.isValid) && _touchPatternConnected) [self updateFinished:_oscController];
+}
 -(NSInteger) touchMovementStrength { return _touchMovementStrength; }
 -(NSInteger) touchMovementIntervalMs { return _touchMovementIntervalMs; }
 
@@ -347,7 +364,8 @@ static const double MOUSE_SPEED_DIVISOR = 1.25;
     return _touchPatternConnected && _touchPatternAvailable &&
            _controllerNumbers==0 && !_oscController.mergedWithController &&
            (_touchLeftPatternEnabled || _touchRealtimeMovementEnabled ||
-            (_touchRightPattern && (_oscController.lastLeftTrigger || _oscController.lastRightTrigger)));
+            (_touchRightPattern && (_oscController.lastLeftTrigger || _oscController.lastRightTrigger)) ||
+            ((_touchRecoilEnabled || _touchJitterEnabled) && _oscController.lastRightTrigger));
 }
 
 -(void) stopTouchPatternTimer {
@@ -355,6 +373,8 @@ static const double MOUSE_SPEED_DIVISOR = 1.25;
     _touchPatternTimer=nil;
     _touchPatternStart=0;
     _touchMovementStart=0;
+    _touchFireStart=0;
+    _touchFireWasActive=NO;
 }
 
 -(void) refreshTouchPatternTimer {
@@ -417,7 +437,13 @@ static const double MOUSE_SPEED_DIVISOR = 1.25;
 
 -(void) updateFinished:(Controller*)controller
 {
-    if (controller==_oscController && NSThread.isMainThread) [self refreshTouchPatternTimer];
+    if (controller==_oscController && NSThread.isMainThread) {
+        [self refreshTouchPatternTimer];
+        BOOL fire=_touchPatternTimer.isValid && _oscController.lastRightTrigger!=0;
+        if (fire && !_touchFireWasActive) _touchFireStart=CACurrentMediaTime();
+        if (!fire) _touchFireStart=0;
+        _touchFireWasActive=fire;
+    }
     BOOL exitRequested = NO;
     
     [_controllerStreamLock lock];
@@ -463,6 +489,12 @@ static const double MOUSE_SPEED_DIVISOR = 1.25;
                                        _touchMovementStrength/100.0,
                                        _touchMovementIntervalMs/1000.0,
                                        now-_touchMovementStart);
+                if (rightTrigger && _touchFireWasActive) {
+                    axes=TouchFireApply(axes,
+                        _touchRecoilEnabled?_touchRecoilStrength/100.0:0.0,
+                        _touchJitterEnabled?_touchJitterStrength/100.0:0.0,
+                        now-_touchFireStart, true);
+                }
                 leftStickX=axes.lx; leftStickY=axes.ly;
                 rightStickX=axes.rx; rightStickY=axes.ry;
             }
@@ -1197,6 +1229,8 @@ static const double MOUSE_SPEED_DIVISOR = 1.25;
     _oscController.playerIndex = 0;
     _touchPatternStrength=5; // both features are off at session start
     _touchMovementStrength=60;
+    _touchRecoilStrength=5;
+    _touchJitterStrength=3;
     _touchMovementIntervalMs=500;
 
     DataManager* dataMan = [[DataManager alloc] init];

@@ -228,6 +228,11 @@ typedef NS_ENUM(NSInteger, TouchMenuPage) {
             [self group:@"Stick droit" rows:@[
                 [self item:@"rightMode" title:@"Motif" detail:@"Actif uniquement avec LT ou RT." kind:@"pattern"],
                 [self slider:@"rightStrength" title:@"Intensité" detail:@"Amplitude du stick droit." min:1 max:20 step:1 fallback:5 unit:@" %"]]],
+            [self group:@"Contrôle du recul (RT)" rows:@[
+                [self item:@"recoilEnabled" title:@"Compensation verticale" detail:@"Correction vers le bas uniquement pendant le tir." kind:@"switch"],
+                [self slider:@"recoilStrength" title:@"Intensité du recul" detail:@"Amplitude de la correction verticale. À adapter à ton jeu." min:0 max:30 step:1 fallback:5 unit:@" %"],
+                [self item:@"jitterEnabled" title:@"Jitter" detail:@"Oscillation horizontale pendant le tir." kind:@"switch"],
+                [self slider:@"jitterStrength" title:@"Intensité du jitter" detail:@"Amplitude de l'oscillation, indépendante du recul." min:0 max:20 step:1 fallback:3 unit:@" %"]]],
             [self group:@"Session" rows:@[[self item:@"disablePatterns" title:@"Tout désactiver" detail:@"Les options restent désactivées au début de chaque session." kind:@"danger"]]]
         ];
     }
@@ -333,6 +338,10 @@ typedef NS_ENUM(NSInteger, TouchMenuPage) {
     if ([key isEqualToString:@"leftStrength"]) return self.support.touchMovementStrength;
     if ([key isEqualToString:@"rightStrength"]) return self.support.touchPatternStrength;
     if ([key isEqualToString:@"rightMode"]) return self.support.touchRightPattern;
+    if ([key isEqualToString:@"recoilEnabled"]) return self.support.touchRecoilEnabled;
+    if ([key isEqualToString:@"recoilStrength"]) return self.support.touchRecoilStrength;
+    if ([key isEqualToString:@"jitterEnabled"]) return self.support.touchJitterEnabled;
+    if ([key isEqualToString:@"jitterStrength"]) return self.support.touchJitterStrength;
     if ([key isEqualToString:@"mode"]) return [self.streamView isMNKMode];
     NSUserDefaults *d=NSUserDefaults.standardUserDefaults;
     return [d objectForKey:key]?[d doubleForKey:key]:[row[@"fallback"] doubleValue];
@@ -353,6 +362,13 @@ typedef NS_ENUM(NSInteger, TouchMenuPage) {
     else if ([key isEqualToString:@"leftStrength"]) [support configureTouchMovementEnabled:support.touchLeftPatternEnabled strength:(NSInteger)value intervalMs:support.touchMovementIntervalMs];
     else if ([key isEqualToString:@"rightStrength"]) [support configureTouchPatternsRight:support.touchRightPattern left:support.touchLeftPatternEnabled strength:(NSInteger)value];
     else if ([key isEqualToString:@"rightMode"]) [support configureTouchPatternsRight:(NSInteger)value left:support.touchLeftPatternEnabled strength:support.touchPatternStrength];
+    else if ([key isEqualToString:@"recoilEnabled"] || [key isEqualToString:@"recoilStrength"] ||
+             [key isEqualToString:@"jitterEnabled"] || [key isEqualToString:@"jitterStrength"]) {
+        [support configureTouchRecoil:[key isEqualToString:@"recoilEnabled"]?value>0:support.touchRecoilEnabled
+                            strength:[key isEqualToString:@"recoilStrength"]?(NSInteger)value:support.touchRecoilStrength
+                              jitter:[key isEqualToString:@"jitterEnabled"]?value>0:support.touchJitterEnabled
+                           intensity:[key isEqualToString:@"jitterStrength"]?(NSInteger)value:support.touchJitterStrength];
+    }
     else if ([key isEqualToString:@"mode"]) {
         [self.streamView releaseTouchInputs];
         [self.streamView setMNKMode:value>0];
@@ -457,6 +473,7 @@ typedef NS_ENUM(NSInteger, TouchMenuPage) {
     else if ([key isEqualToString:@"hud"] || [key isEqualToString:@"bindings"] || [key isEqualToString:@"disconnect"]) {
         if (self.finish) self.finish(key);
     } else if ([key isEqualToString:@"disablePatterns"]) {
+        [self.support configureTouchRecoil:NO strength:self.support.touchRecoilStrength jitter:NO intensity:self.support.touchJitterStrength];
         [self.support configureTouchRealtimeMovementEnabled:NO];
         [self.support configureTouchPatternsRight:0 left:NO strength:self.support.touchPatternStrength];
         [self reloadPage];

@@ -54,4 +54,27 @@ static inline TouchPatternAxes TouchPatternApply(
     }
     return manual;
 }
+
+// Optional fire-only right-stick adjustment, independent of movement mode.
+// Positive Y points up in the controller protocol; compensation points down.
+// The adjustment is a bounded stick deflection, not a weapon recoil model.
+static inline TouchPatternAxes TouchFireApply(TouchPatternAxes manual,
+    double recoil, double jitter, double elapsed, bool firing)
+{
+    if (!firing || !isfinite(elapsed)) return manual;
+    recoil=isfinite(recoil)?fmax(0.0,fmin(0.30,recoil)):0.0;
+    jitter=isfinite(jitter)?fmax(0.0,fmin(0.20,jitter)):0.0;
+    if (recoil==0.0 && jitter==0.0) return manual;
+    double x=manual.rx/32767.0, y=manual.ry/32767.0;
+    double room=1.0-fmin(1.0,hypot(x,y));
+    if (room<=0.0) return manual;
+    // Keep larger intentional stick deflections dominant.
+    double nextX=x+room*jitter*sin(6.283185307179586*8.0*fmax(0.0,elapsed));
+    double nextY=y-room*recoil;
+    double length=hypot(nextX,nextY);
+    if (length>1.0) { nextX/=length; nextY/=length; }
+    manual.rx=(int16_t)lround(32767.0*TouchPatternUnit(nextX));
+    manual.ry=(int16_t)lround(32767.0*TouchPatternUnit(nextY));
+    return manual;
+}
 #endif

@@ -33,6 +33,21 @@ int main(void) {
     assert(abs(TouchPatternApply(zero,0,2,.05,0,.60,.5,.25).lx)<=1);
     assert(TouchPatternApply(zero,0,2,.05,0,.60,.5,.5).lx==-19660);
     assert(TouchPatternApply(manual,0,2,.05,0,.60,.5,0).lx==manual.lx);
-    puts("600 time samples; interval, real-time trajectory, manual priority, independence and disabled mode");
+    TouchPatternAxes full={0,0,32767,0};
+    TouchPatternAxes recoil=TouchFireApply(zero,.05,0,0,true);
+    assert(recoil.rx==0 && recoil.ry==-1638);
+    assert(TouchFireApply(zero,.05,.03,0,false).ry==0);
+    assert(TouchFireApply(full,.3,.2,.03125,true).rx==32767);
+    assert(TouchFireApply(zero,0,.03,.03125,true).rx==983);
+    assert(TouchFireApply(zero,0,.03,.09375,true).rx==-983);
+    assert(TouchFireApply(zero,0,.03,.03125,true).ry==0);
+    for (int i=0;i<600;i++) {
+        TouchPatternAxes v=TouchFireApply(manual,.3,.2,i/60.0,true);
+        assert(v.lx==manual.lx && v.ly==manual.ly);
+        assert(hypot(v.rx,v.ry)<=32768);
+        TouchPatternAxes off=TouchFireApply(manual,.3,.2,i/60.0,false);
+        assert(off.rx==manual.rx && off.ry==manual.ry);
+    }
+    puts("Movement and firing adjustment regression checks");
     return 0;
 }
