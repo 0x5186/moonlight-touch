@@ -878,6 +878,13 @@ static float L3_Y;
     [CATransaction commit];
 }
 - (BOOL)isMNKMode { return _mnkMode; }
+// Refresh both layouts after a profile load, even if the mode did not change.
+- (void)applyTouchProfileMode:(BOOL)mnk {
+    [self releaseTouchInputs];
+    [self hudCancel];
+    _mnkMode=mnk && _level==OnScreenControlsLevelFull;
+    if (_visible) [self updateControls];
+}
 - (void)setMNKMode:(BOOL)enabled {
     if (_mnkMode == enabled || (enabled && _level != OnScreenControlsLevelFull)) return;
     [self releaseTouchInputs];

@@ -34,6 +34,7 @@
 @interface StreamView (TouchDualMode)
 - (BOOL)isMNKMode;
 - (void)setMNKMode:(BOOL)enabled;
+- (void)applyTouchProfileMode:(BOOL)mnk;
 - (void)releaseTouchInputs;
 - (void)beginHUDEditing;
 - (NSArray<NSString *> *)mnkSlots;
@@ -169,8 +170,111 @@
 }
 @end
 
+
+static NSString *const TouchProfilesKey=@"MoonlightTouchProfiles1";
+static NSString *const TouchAutoProfileKey=@"MoonlightTouchAutoProfile1";
+
+static NSArray<NSString *> *TouchProfilePreferenceKeys(void) {
+    NSMutableArray *keys=[@[@"TouchAimH",@"TouchAimV",@"TouchAimADS",@"TouchAimSmooth",
+        @"TouchAimFloating",@"TouchAimAccel",@"TouchAimADSH",@"TouchAimADSV",@"TouchAimADSSmooth",
+        @"TouchMoveSaturation",@"TouchMoveDeadZone",@"MoonlightMNKH",@"MoonlightMNKV",
+        @"MoonlightMNKMoveDeadZone",@"MoonlightMNKAzerty",@"MoonlightTouchHUD1",
+        @"MoonlightTouchMNKHUD1",@"MoonlightTouchMNKBindings1"] mutableCopy];
+    for (NSString *slot in @[@"A",@"B",@"X",@"Y",@"Up",@"Down",@"Left",@"Right",@"LB",@"RB",@"LT",@"RT",@"L3",@"R3",@"Start",@"Select"])
+        [keys addObject:[@"TouchDoubleTap." stringByAppendingString:slot]];
+    return keys;
+}
+static NSArray<NSDictionary *> *TouchProfiles(void) {
+    NSArray *stored=[NSUserDefaults.standardUserDefaults arrayForKey:TouchProfilesKey];
+    NSMutableArray *valid=[NSMutableArray array];
+    for (id p in stored) {
+        if (![p isKindOfClass:NSDictionary.class]) continue;
+        if (![p[@"id"] isKindOfClass:NSString.class] || ![p[@"name"] isKindOfClass:NSString.class] ||
+            ![p[@"prefs"] isKindOfClass:NSDictionary.class] || ![p[@"controller"] isKindOfClass:NSDictionary.class] ||
+            ![p[@"version"] isEqual:@1]) continue;
+        [valid addObject:p];
+    }
+    return valid;
+}
+static NSDictionary *TouchFindProfile(NSString *identifier) {
+    if (!identifier.length) return nil;
+    for (NSDictionary *profile in TouchProfiles()) if ([profile[@"id"] isEqualToString:identifier]) return profile;
+    return nil;
+}
+static NSDictionary *TouchStartupProfile(void) {
+    return TouchFindProfile([NSUserDefaults.standardUserDefaults stringForKey:TouchAutoProfileKey]);
+}
+static NSDictionary *TouchCaptureProfile(NSString *identifier, NSString *name, ControllerSupport *support, StreamView *stream) {
+    NSMutableDictionary *prefs=[NSMutableDictionary dictionary];
+    NSUserDefaults *d=NSUserDefaults.standardUserDefaults;
+    for (NSString *key in TouchProfilePreferenceKeys()) {
+        id value=[d objectForKey:key];
+        if (value) prefs[key]=value;
+    }
+    NSDictionary *state=@{
+        @"right":@(support.touchRightPattern),@"rightStrength":@(support.touchPatternStrength),
+        @"left":@(support.touchLeftPatternEnabled),@"realtime":@(support.touchRealtimeMovementEnabled),
+        @"leftStrength":@(support.touchMovementStrength),@"interval":@(support.touchMovementIntervalMs),
+        @"recoil":@(support.touchRecoilEnabled),@"recoilStrength":@(support.touchRecoilStrength),
+        @"jitter":@(support.touchJitterEnabled),@"jitterStrength":@(support.touchJitterStrength)
+    };
+    return @{@"id":identifier,@"name":name,@"version":@1,@"prefs":prefs,@"controller":state,@"mnk":@([stream isMNKMode])};
+}
+static void TouchStoreProfile(NSDictionary *profile) {
+    NSMutableArray *profiles=[TouchProfiles() mutableCopy];
+    NSUInteger index=[profiles indexOfObjectPassingTest:^BOOL(NSDictionary *p, NSUInteger i, BOOL *stop){
+        return [p[@"id"] isEqual:profile[@"id"]];
+    }];
+    if (index==NSNotFound) [profiles addObject:profile]; else profiles[index]=profile;
+    [NSUserDefaults.standardUserDefaults setObject:profiles forKey:TouchProfilesKey];
+}
+static void TouchDeleteProfile(NSString *identifier) {
+    NSMutableArray *profiles=[TouchProfiles() mutableCopy];
+    NSIndexSet *matches=[profiles indexesOfObjectsPassingTest:^BOOL(NSDictionary *p, NSUInteger i, BOOL *stop){
+        return [p[@"id"] isEqual:identifier];
+    }];
+    [profiles removeObjectsAtIndexes:matches];
+    NSUserDefaults *d=NSUserDefaults.standardUserDefaults;
+    [d setObject:profiles forKey:TouchProfilesKey];
+    if ([[d stringForKey:TouchAutoProfileKey] isEqual:identifier]) [d removeObjectForKey:TouchAutoProfileKey];
+}
+static void TouchRestoreProfilePreferences(NSDictionary *profile) {
+    if (!profile) return;
+    NSUserDefaults *d=NSUserDefaults.standardUserDefaults;
+    NSDictionary *prefs=profile[@"prefs"];
+    for (NSString *key in TouchProfilePreferenceKeys()) {
+        id value=prefs[key];
+        BOOL layout=[key hasPrefix:@"MoonlightTouch"];
+        if ((layout && [value isKindOfClass:NSDictionary.class]) ||
+            (!layout && [value isKindOfClass:NSNumber.class])) [d setObject:value forKey:key];
+        else [d removeObjectForKey:key];
+    }
+}
+static NSInteger TouchProfileInt(NSDictionary *state, NSString *key, NSInteger fallback) {
+    id value=state[key];
+    return [value isKindOfClass:NSNumber.class]?[value integerValue]:fallback;
+}
+static void TouchRestoreProfileController(NSDictionary *profile, ControllerSupport *support, StreamView *stream) {
+    if (!profile) return;
+    // Loading never restores pressed buttons or sends synthetic inputs while
+    // the settings are open. Availability is restored by the normal stream lifecycle.
+    [support setTouchPatternAvailable:NO];
+    [stream releaseTouchInputs];
+    [stream applyTouchProfileMode:[profile[@"mnk"] boolValue]];
+    NSDictionary *c=profile[@"controller"];
+    BOOL realtime=TouchProfileInt(c,@"realtime",0)!=0;
+    [support configureTouchRealtimeMovementEnabled:NO];
+    [support configureTouchMovementEnabled:!realtime && TouchProfileInt(c,@"left",0)!=0
+        strength:TouchProfileInt(c,@"leftStrength",60) intervalMs:TouchProfileInt(c,@"interval",500)];
+    [support configureTouchRealtimeMovementEnabled:realtime];
+    [support configureTouchPatternsRight:TouchProfileInt(c,@"right",0)
+        left:support.touchLeftPatternEnabled strength:TouchProfileInt(c,@"rightStrength",5)];
+    [support configureTouchRecoil:TouchProfileInt(c,@"recoil",0)!=0 strength:TouchProfileInt(c,@"recoilStrength",5)
+        jitter:TouchProfileInt(c,@"jitter",0)!=0 intensity:TouchProfileInt(c,@"jitterStrength",3)];
+}
+
 typedef NS_ENUM(NSInteger, TouchMenuPage) {
-    TouchMenuHome, TouchMenuAim, TouchMenuMovement, TouchMenuPatterns, TouchMenuMouse, TouchMenuButtons
+    TouchMenuHome, TouchMenuAim, TouchMenuMovement, TouchMenuPatterns, TouchMenuMouse, TouchMenuButtons, TouchMenuProfiles, TouchMenuProfile
 };
 
 // A normal scrollable settings screen, not an alert. Every control updates
@@ -181,6 +285,8 @@ typedef NS_ENUM(NSInteger, TouchMenuPage) {
 @property (nonatomic, strong) ControllerSupport *support;
 @property (nonatomic, copy) void (^finish)(NSString *action);
 @property (nonatomic, strong) NSArray<NSDictionary *> *sections;
+@property (nonatomic, copy) NSString *profileID;
+@property (nonatomic, copy) NSString *profileStatus;
 @end
 
 @implementation TouchStreamSettingsController
@@ -215,8 +321,33 @@ typedef NS_ENUM(NSInteger, TouchMenuPage) {
                 [main addObject:[self item:@"buttons" title:@"Activation des boutons" detail:@"Simple appui ou double tap, bouton par bouton." kind:@"link"]];
             }
         }
+        if (full) [main addObject:[self item:@"profiles" title:@"Profils" detail:@"Sauvegarder et charger tes configurations." kind:@"link"]];
         return @[[self group:@"Contrôles" rows:main],
                  [self group:@"Session" rows:@[[self item:@"disconnect" title:@"Déconnexion" detail:@"Arrêter le streaming." kind:@"danger"]]]];
+    }
+    if (self.page==TouchMenuProfiles) {
+        NSMutableArray *rows=[NSMutableArray array];
+        NSString *automatic=[d stringForKey:TouchAutoProfileKey];
+        for (NSDictionary *p in TouchProfiles()) {
+            BOOL autoLoad=[p[@"id"] isEqual:automatic];
+            [rows addObject:[self item:[@"profile:" stringByAppendingString:p[@"id"]] title:p[@"name"]
+                detail:autoLoad?@"Chargement automatique activé":@"Configuration enregistrée" kind:@"link"]];
+        }
+        if (rows.count<12) [rows addObject:[self item:@"newProfile" title:@"+ Nouveau profil" detail:@"Enregistrer les réglages actuels." kind:@"link"]];
+        return @[[self group:@"Mes profils" rows:rows]];
+    }
+    if (self.page==TouchMenuProfile) {
+        NSDictionary *profile=TouchFindProfile(self.profileID);
+        if (!profile) return @[];
+        return @[
+            [self group:@"Configuration" rows:@[
+                [self item:@"loadProfile" title:@"Charger ce profil" detail:@"Appliquer les réglages enregistrés maintenant." kind:@"link"],
+                [self item:@"saveProfile" title:@"Mettre à jour la sauvegarde" detail:@"Remplacer ce profil par les réglages actuels." kind:@"link"],
+                [self item:@"autoProfile" title:@"Chargement automatique" detail:@"Restaurer ce profil au début de chaque session." kind:@"switch"]]],
+            [self group:@"Gestion" rows:@[
+                [self item:@"renameProfile" title:@"Renommer" detail:nil kind:@"link"],
+                [self item:@"deleteProfile" title:@"Supprimer le profil" detail:nil kind:@"danger"]]]
+        ];
     }
     if (self.page==TouchMenuPatterns) {
         return @[
@@ -286,11 +417,12 @@ typedef NS_ENUM(NSInteger, TouchMenuPage) {
 }
 - (void)reloadPage {
     self.sections=[self buildSections];
+    if (self.page==TouchMenuProfile) self.title=TouchFindProfile(self.profileID)[@"name"] ?: @"Profil";
     [self.tableView reloadData];
 }
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title=@[@"Moonlight Touch",@"Sensibilité",@"Déplacement",@"Assistances tactiles",@"Clavier / souris",@"Activation des boutons"][self.page];
+    self.title=@[@"Moonlight Touch",@"Sensibilité",@"Déplacement",@"Assistances tactiles",@"Clavier / souris",@"Activation des boutons",@"Profils",@"Profil"][self.page];
     self.navigationItem.rightBarButtonItem=[[UIBarButtonItem alloc] initWithTitle:@"Reprendre" style:UIBarButtonItemStyleDone target:self action:@selector(resume)];
     self.navigationItem.backBarButtonItem=[[UIBarButtonItem alloc] initWithTitle:@"Retour" style:UIBarButtonItemStylePlain target:nil action:nil];
     self.tableView.rowHeight=UITableViewAutomaticDimension;
@@ -306,6 +438,69 @@ typedef NS_ENUM(NSInteger, TouchMenuPage) {
     [self reloadPage];
 }
 - (void)resume { if (self.finish) self.finish(@"resume"); }
+
+- (void)openProfile:(NSString *)identifier {
+    if (!TouchFindProfile(identifier)) return;
+    TouchStreamSettingsController *next=[[TouchStreamSettingsController alloc] initWithStyle:UITableViewStyleGrouped];
+    next.page=TouchMenuProfile; next.profileID=identifier;
+    next.support=self.support; next.streamView=self.streamView; next.finish=self.finish;
+    [self.navigationController pushViewController:next animated:YES];
+}
+- (void)editProfileName:(NSString *)identifier {
+    NSDictionary *existing=TouchFindProfile(identifier);
+    if (!existing && TouchProfiles().count>=12) return;
+    UIAlertController *a=[UIAlertController alertControllerWithTitle:existing?@"Renommer le profil":@"Nouveau profil"
+        message:@"Choisis un nom." preferredStyle:UIAlertControllerStyleAlert];
+    [a addTextFieldWithConfigurationHandler:^(UITextField *field){
+        field.placeholder=@"Ex. FPS, Bureau, Profil 1";
+        field.text=existing[@"name"] ?: [NSString stringWithFormat:@"Profil %lu",(unsigned long)TouchProfiles().count+1];
+        field.clearButtonMode=UITextFieldViewModeWhileEditing;
+    }];
+    [a addAction:[UIAlertAction actionWithTitle:@"Annuler" style:UIAlertActionStyleCancel handler:nil]];
+    __weak UIAlertController *weakAlert=a;
+    [a addAction:[UIAlertAction actionWithTitle:@"Enregistrer" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){
+        NSString *name=[weakAlert.textFields.firstObject.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+        if (!name.length) return;
+        if (name.length>40) name=[name substringToIndex:40];
+        if (existing) {
+            NSMutableDictionary *p=[existing mutableCopy]; p[@"name"]=name;
+            TouchStoreProfile(p);
+            [self reloadPage];
+        } else if (TouchProfiles().count<12) {
+            NSString *newID=NSUUID.UUID.UUIDString;
+            TouchStoreProfile(TouchCaptureProfile(newID,name,self.support,self.streamView));
+            [self reloadPage];
+        }
+    }]];
+    [self presentViewController:a animated:YES completion:nil];
+}
+- (void)performProfileAction:(NSString *)key {
+    NSDictionary *profile=TouchFindProfile(self.profileID);
+    if (!profile) return;
+    if ([key isEqualToString:@"loadProfile"]) {
+        [self.support setTouchPatternAvailable:NO];
+        [self.streamView releaseTouchInputs];
+        TouchRestoreProfilePreferences(profile);
+        TouchRestoreProfileController(profile,self.support,self.streamView);
+        self.profileStatus=@"Profil chargé. Appuie sur Reprendre pour revenir au jeu.";
+        [self reloadPage];
+    } else if ([key isEqualToString:@"saveProfile"]) {
+        TouchStoreProfile(TouchCaptureProfile(self.profileID,profile[@"name"],self.support,self.streamView));
+        self.profileStatus=@"Sauvegarde mise à jour.";
+        [self reloadPage];
+    } else if ([key isEqualToString:@"renameProfile"]) {
+        [self editProfileName:self.profileID];
+    } else if ([key isEqualToString:@"deleteProfile"]) {
+        UIAlertController *a=[UIAlertController alertControllerWithTitle:@"Supprimer ce profil ?" message:@"Les réglages actuels de la manette ne seront pas modifiés." preferredStyle:UIAlertControllerStyleAlert];
+        [a addAction:[UIAlertAction actionWithTitle:@"Annuler" style:UIAlertActionStyleCancel handler:nil]];
+        [a addAction:[UIAlertAction actionWithTitle:@"Supprimer" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action){
+            TouchDeleteProfile(self.profileID);
+            [self.navigationController popViewControllerAnimated:YES];
+        }]];
+        [self presentViewController:a animated:YES completion:nil];
+    }
+}
+
 - (void)openPage:(TouchMenuPage)page {
     TouchStreamSettingsController *next=[[TouchStreamSettingsController alloc] initWithStyle:UITableViewStyleGrouped];
     next.page=page; next.support=self.support; next.streamView=self.streamView; next.finish=self.finish;
@@ -316,6 +511,8 @@ typedef NS_ENUM(NSInteger, TouchMenuPage) {
 - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section { return self.sections[section][@"title"]; }
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
     if (self.page==TouchMenuHome && section==0) return @"Les réglages s'appliquent immédiatement. Le streaming reste connecté.";
+    if (self.page==TouchMenuProfiles && section==0) return @"Profils stockés sur cet appareil. Tu peux en créer jusqu'à 12. Un seul profil peut être chargé automatiquement.";
+    if (self.page==TouchMenuProfile && section==0) return self.profileStatus ?: @"Le profil est une sauvegarde indépendante. Mets-le à jour après avoir modifié tes réglages.";
     if (self.page==TouchMenuPatterns && section==0) return @"Les deux modes gauche sont exclusifs. À utiliser dans les jeux qui autorisent ces entrées. Suspendus pendant les réglages.";
     if (self.page==TouchMenuButtons && section==0) return @"ON : premier appui ignoré, deuxième appui dans les 300 ms. OFF : appui simple. Maintien possible au deuxième appui.";
     return nil;
@@ -332,6 +529,7 @@ typedef NS_ENUM(NSInteger, TouchMenuPage) {
 }
 - (double)valueForRow:(NSDictionary *)row {
     NSString *key=row[@"key"];
+    if ([key isEqualToString:@"autoProfile"]) return [[NSUserDefaults.standardUserDefaults stringForKey:TouchAutoProfileKey] isEqual:self.profileID];
     if ([key isEqualToString:@"leftEnabled"]) return self.support.touchLeftPatternEnabled;
     if ([key isEqualToString:@"realtimeEnabled"]) return self.support.touchRealtimeMovementEnabled;
     if ([key isEqualToString:@"leftInterval"]) return self.support.touchMovementIntervalMs;
@@ -351,7 +549,11 @@ typedef NS_ENUM(NSInteger, TouchMenuPage) {
 }
 - (void)setValue:(double)value key:(NSString *)key {
     ControllerSupport *support=self.support;
-    if ([key isEqualToString:@"leftEnabled"]) {
+    if ([key isEqualToString:@"autoProfile"]) {
+        NSUserDefaults *d=NSUserDefaults.standardUserDefaults;
+        if (value>0 && TouchFindProfile(self.profileID)) [d setObject:self.profileID forKey:TouchAutoProfileKey];
+        else if ([[d stringForKey:TouchAutoProfileKey] isEqual:self.profileID]) [d removeObjectForKey:TouchAutoProfileKey];
+    } else if ([key isEqualToString:@"leftEnabled"]) {
         [support configureTouchMovementEnabled:value>0 strength:support.touchMovementStrength intervalMs:support.touchMovementIntervalMs];
         [self reloadPage];
     } else if ([key isEqualToString:@"realtimeEnabled"]) {
@@ -470,6 +672,10 @@ typedef NS_ENUM(NSInteger, TouchMenuPage) {
     else if ([key isEqualToString:@"patterns"]) [self openPage:TouchMenuPatterns];
     else if ([key isEqualToString:@"mouse"]) [self openPage:TouchMenuMouse];
     else if ([key isEqualToString:@"buttons"]) [self openPage:TouchMenuButtons];
+    else if ([key isEqualToString:@"profiles"]) [self openPage:TouchMenuProfiles];
+    else if ([key hasPrefix:@"profile:"]) [self openProfile:[key substringFromIndex:8]];
+    else if ([key isEqualToString:@"newProfile"]) [self editProfileName:nil];
+    else if (self.page==TouchMenuProfile) [self performProfileAction:key];
     else if ([key isEqualToString:@"hud"] || [key isEqualToString:@"bindings"] || [key isEqualToString:@"disconnect"]) {
         if (self.finish) self.finish(key);
     } else if ([key isEqualToString:@"disablePatterns"]) {
@@ -570,11 +776,18 @@ typedef NS_ENUM(NSInteger, TouchMenuPage) {
     [_spinner startAnimating];
     _spinner.center = CGPointMake(self.view.frame.size.width / 2, self.view.frame.size.height / 2 - _stageLabel.frame.size.height - _spinner.frame.size.height);
     
+#if !TARGET_OS_TV
+    NSDictionary *startupProfile=TouchStartupProfile();
+    TouchRestoreProfilePreferences(startupProfile);
+#endif
     _controllerSupport = [[ControllerSupport alloc] initWithConfig:self.streamConfig delegate:self];
     _inactivityTimer = nil;
     
     _streamView = [[StreamView alloc] initWithFrame:self.view.frame];
     [_streamView setupStreamView:_controllerSupport interactionDelegate:self config:self.streamConfig];
+#if !TARGET_OS_TV
+    TouchRestoreProfileController(startupProfile,_controllerSupport,_streamView);
+#endif
     
 #if TARGET_OS_TV
     if (!_menuTapGestureRecognizer || !_menuDoubleTapGestureRecognizer || !_playPauseTapGestureRecognizer) {

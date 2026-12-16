@@ -18,6 +18,7 @@
 @interface OnScreenControls (TouchDualMode)
 - (BOOL)isMNKMode;
 - (void)setMNKMode:(BOOL)enabled;
+- (void)applyTouchProfileMode:(BOOL)mnk;
 - (void)releaseTouchInputs;
 - (void)beginHUDEditing;
 - (NSArray<NSString *> *)mnkSlots;
@@ -198,6 +199,7 @@ static const double X1_MOUSE_SPEED_DIVISOR = 2.5;
 
 - (BOOL)isMNKMode { return [onScreenControls isMNKMode]; }
 - (void)setMNKMode:(BOOL)enabled { [onScreenControls setMNKMode:enabled]; }
+- (void)applyTouchProfileMode:(BOOL)mnk { [onScreenControls applyTouchProfileMode:mnk]; }
 - (void)releaseTouchInputs { [onScreenControls releaseTouchInputs]; }
 - (void)beginHUDEditing { [onScreenControls beginHUDEditing]; }
 - (NSArray<NSString *> *)mnkSlots { return [onScreenControls mnkSlots]; }
