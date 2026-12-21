@@ -78,7 +78,59 @@ def coco_box_to_yolo(box, width, height):
     return ((left+right)/(2*width), (top+bottom)/(2*height), (right-left)/width, (bottom-top)/height)
 
 
-def prepare_dataset(zip_path, destination):
+def regroup_converted_images(records, destination):
+    """Keep connected source-name / byte-identical groups in a single split.
+
+    Prefer preserving the original holdout: test > val > train. All images and
+    labels survive; no originally held-out group can be moved into training.
+    """
+    parent = list(range(len(records)))
+
+    def find(i):
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    seen = {}
+    for i, record in enumerate(records):
+        for key in (('source', record['source']), ('hash', record['digest'])):
+            if key in seen:
+                parent[find(i)] = find(seen[key])
+            else:
+                seen[key] = i
+    groups = collections.defaultdict(list)
+    for i, record in enumerate(records):
+        groups[find(i)].append(record)
+    priorities = {'train': 0, 'val': 1, 'test': 2}
+    moved = collections.Counter()
+    conflicted = 0
+    for group in groups.values():
+        splits = {r['split'] for r in group}
+        if len(splits) == 1:
+            continue
+        conflicted += 1
+        target = max(splits, key=priorities.get)
+        for record in group:
+            old = record['split']
+            if old == target:
+                continue
+            image_path, label_path = record['image_path'], record['label_path']
+            # Names are generated internally. Prefix with the old split to
+            # avoid clashes with existing images or moves from other splits.
+            stem = f"group-{old}-{image_path.stem}"
+            new_image = destination / 'images' / target / (stem + image_path.suffix)
+            new_label = destination / 'labels' / target / (stem + '.txt')
+            require(not new_image.exists() and not new_label.exists(), 'Collision pendant le regroupement.')
+            image_path.rename(new_image)
+            label_path.rename(new_label)
+            record.update(split=target, image_path=new_image, label_path=new_label)
+            moved[f'{old}->{target}'] += 1
+    return {'conflicting_groups': conflicted, 'images_moved': sum(moved.values()), 'moves': dict(moved),
+            'rule': 'test > val > train (préserve les groupes initialement réservés à l’évaluation)'}
+
+
+def prepare_dataset(zip_path, destination, *, group_variants=False):
     """Convert COCO to a fresh YOLO dataset; never extract unsafe ZIP paths."""
     destination = Path(destination).resolve()
     destination.mkdir(parents=True, exist_ok=False)
@@ -86,6 +138,7 @@ def prepare_dataset(zip_path, destination):
     image_hashes = {}
     source_names = {}
     recording_splits = collections.defaultdict(set)
+    records = []
     with zipfile.ZipFile(zip_path) as archive:
         members = safe_members(archive)
         # Roboflow uses valid; accept val too, but do not silently merge both.
@@ -114,7 +167,6 @@ def prepare_dataset(zip_path, destination):
             image_dir.mkdir(parents=True)
             label_dir.mkdir(parents=True)
             seen_files = set()
-            box_count, negatives, clipped_count = 0, 0, 0
             for index, (image_id, im) in enumerate(images.items()):
                 name = im['file_name']
                 require(isinstance(name, str) and PurePosixPath(name).name == name and '\\' not in name and ':' not in name and name not in seen_files,
@@ -124,16 +176,13 @@ def prepare_dataset(zip_path, destination):
                 require(member in members, f'Image manquante : {member}')
                 raw = archive.read(member)
                 digest = hashlib.sha256(raw).hexdigest()
-                if digest in image_hashes and image_hashes[digest] != split:
+                if not group_variants and digest in image_hashes and image_hashes[digest] != split:
                     raise ValueError(f'Image identique présente dans plusieurs groupes : {name}. Sépare les sessions avant l’export.')
                 image_hashes[digest] = split
                 source = source_name(name)
-                if source in source_names and source_names[source] != split:
+                if not group_variants and source in source_names and source_names[source] != split:
                     raise ValueError(f'Variantes d’une même image dans plusieurs groupes : {source}.')
                 source_names[source] = split
-                recording = re.fullmatch(r'(.*)_mp4-\d+_jpg', source)
-                if recording:
-                    recording_splits[recording.group(1)].add(split)
                 with Image.open(io.BytesIO(raw)) as image:
                     require(image.format in ('JPEG', 'PNG'), f'Format non JPEG/PNG : {name}')
                     width, height = image.size
@@ -145,28 +194,43 @@ def prepare_dataset(zip_path, destination):
                 # unmodified pixels and matching boxes are kept together.
                 stem = f'{index:06d}'
                 rows = []
+                clipped_count = 0
                 for ann in annotations[image_id]:
                     normal = coco_box_to_yolo(ann['bbox'], width, height)
                     x, y, w, h = ann['bbox']
                     if x < 0 or y < 0 or x+w > width or y+h > height:
                         clipped_count += 1
                     rows.append('0 ' + ' '.join(f'{v:.9f}' for v in normal))
-                if not rows:
-                    negatives += 1
-                box_count += len(rows)
-                (image_dir / (stem + ext)).write_bytes(raw)
-                (label_dir / (stem + '.txt')).write_text('\n'.join(rows) + ('\n' if rows else ''), encoding='utf-8')
-            report['splits'][split] = {'images': len(images), 'boxes': box_count, 'negative_images': negatives}
-            if clipped_count:
-                report['splits'][split]['rounding_clipped_boxes'] = clipped_count
-                report['warnings'].append(f'{split}: {clipped_count} rectangle(s) légèrement hors image, corrigé(s) dans la tolérance de {BOX_ROUNDING_TOLERANCE_PX} pixel.')
-            if not negatives:
-                report['warnings'].append(f'{split}: aucune image sans humanoïde annoté.')
-            if split != 'train' and len(images) < 20:
-                report['warnings'].append(f'{split}: moins de 20 images; résultat très incertain.')
-        for recording, splits in recording_splits.items():
-            if len(splits) > 1:
-                report['warnings'].append(f'Un nom de vidéo source apparaît dans plusieurs groupes ({recording}); le test risque de mesurer des images trop similaires.')
+                image_path, label_path = image_dir / (stem + ext), label_dir / (stem + '.txt')
+                image_path.write_bytes(raw)
+                label_path.write_text('\n'.join(rows) + ('\n' if rows else ''), encoding='utf-8')
+                records.append({'split': split, 'source': source, 'digest': digest,
+                                'image_path': image_path, 'label_path': label_path,
+                                'boxes': len(rows), 'clipped': clipped_count})
+    if group_variants:
+        report['regrouping'] = regroup_converted_images(records, destination)
+        report['warnings'].append('Les variantes sont gardées dans un seul groupe identifié par nom source ou contenu identique. Ce regroupement ne détecte pas toutes les images visuellement similaires; vérifie les sessions de capture. Des variantes dans le test peuvent surpondérer une scène.')
+    for record in records:
+        recording = re.fullmatch(r'(.*)_mp4-\d+_jpg', record['source'])
+        if recording:
+            recording_splits[recording.group(1)].add(record['split'])
+    for split in ('train', 'val', 'test'):
+        subset = [r for r in records if r['split'] == split]
+        box_count = sum(r['boxes'] for r in subset)
+        require(subset and box_count, f'{split}: aucune image annotée positive après conversion. Ajoute des captures originales indépendantes à ce groupe.')
+        negatives = sum(not r['boxes'] for r in subset)
+        clipped_count = sum(r['clipped'] for r in subset)
+        report['splits'][split] = {'images': len(subset), 'boxes': box_count, 'negative_images': negatives}
+        if clipped_count:
+            report['splits'][split]['rounding_clipped_boxes'] = clipped_count
+            report['warnings'].append(f'{split}: {clipped_count} rectangle(s) légèrement hors image, corrigé(s) dans la tolérance de {BOX_ROUNDING_TOLERANCE_PX} pixel.')
+        if not negatives:
+            report['warnings'].append(f'{split}: aucune image sans humanoïde annoté.')
+        if split != 'train' and len(subset) < 20:
+            report['warnings'].append(f'{split}: moins de 20 images; résultat très incertain.')
+    for recording, splits in recording_splits.items():
+        if len(splits) > 1:
+            report['warnings'].append(f'Un nom de vidéo source apparaît dans plusieurs groupes ({recording}); le test risque de mesurer des images trop similaires.')
     # JSON is a valid YAML subset; avoid platform-dependent path quoting.
     yaml = destination/'data.yaml'
     yaml.write_text(json.dumps({'path': destination.as_posix(), 'train': 'images/train', 'val': 'images/val', 'test': 'images/test', 'names': [CLASS_NAME]}, ensure_ascii=False, indent=2)+'\n', encoding='utf-8')
@@ -263,10 +327,11 @@ def main():
     parser.add_argument('--imgsz', type=int, default=416)
     parser.add_argument('--batch', type=int, default=4)
     parser.add_argument('--prepare-only', action='store_true', help='Valider et convertir sans installer ou exécuter YOLO')
+    parser.add_argument('--group-variants', action='store_true', help='Regrouper les variantes d’une source dans le même split, sans modifier le ZIP; préserve les images de test.')
     parser.add_argument('--export-only', type=Path, help='Réexporter un best.pt local produit par cette procédure (fichier de confiance uniquement)')
     args = parser.parse_args()
-    if args.export_only and (args.dataset or args.prepare_only):
-        parser.error('--export-only ne doit pas être combiné avec le dataset ou --prepare-only')
+    if args.export_only and (args.dataset or args.prepare_only or args.group_variants):
+        parser.error('--export-only ne doit pas être combiné avec le dataset, --prepare-only ou --group-variants')
     if not args.export_only and not args.dataset:
         parser.error('Indique le ZIP COCO')
     if not 1 <= args.epochs <= 500 or not 1 <= args.batch <= 32 or args.imgsz < 320 or args.imgsz > 640 or args.imgsz%32:
@@ -282,13 +347,13 @@ def main():
         if args.export_only:
             export_detector(args.export_only, output, args.imgsz)
         elif args.prepare_only:
-            yaml, report = prepare_dataset(Path(args.dataset).resolve(), output/'dataset')
+            yaml, report = prepare_dataset(Path(args.dataset).resolve(), output/'dataset', group_variants=args.group_variants)
             print(json.dumps(report, ensure_ascii=False, indent=2), flush=True)
             print(f'Dataset converti : {yaml}', flush=True)
         else:
             source = Path(args.dataset).resolve()
             with tempfile.TemporaryDirectory(prefix='neural-coco-') as tmp:
-                yaml, report = prepare_dataset(source, Path(tmp)/'dataset')
+                yaml, report = prepare_dataset(source, Path(tmp)/'dataset', group_variants=args.group_variants)
                 (output/'dataset-report.json').write_text(json.dumps(report, ensure_ascii=False, indent=2)+'\n', encoding='utf-8')
                 print(json.dumps(report, ensure_ascii=False, indent=2), flush=True)
                 train_detector(yaml, output, args, report)

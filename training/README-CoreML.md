@@ -87,6 +87,16 @@ powershell -NoProfile -File .\training\train_windows.ps1
 
 Tu peux aussi passer directement le chemin du ZIP via `-Dataset "C:\Users\...\mon-dataset.zip"`. Les paramètres par défaut sont 30 époques, 416 pixels, batch de 4. Tu peux modifier `-Epochs`, `-ImageSize` (multiple de 32, entre 320 et 640), `-Batch`.
 
+### Variantes d'une même capture
+
+Les variations de luminosité/saturation sont utiles pour enrichir un dataset autorisé, mais ne doivent pas faire apparaître la même capture dans train et test. Si les variantes ont déjà été réparties entre groupes, l'option WSL `--group-variants` regroupe automatiquement les copies et variantes identifiables (nom source Roboflow ou hash identique). Elle conserve les images et les labels, ne modifie pas le ZIP et privilégie test, puis validation, plutôt que de faire entrer un groupe précédemment réservé à l'évaluation dans l'entraînement.
+
+```bash
+bash training/train_wsl.sh "/mnt/c/Users/TON_NOM/Downloads/mon-dataset.zip" --prepare-only --group-variants
+```
+
+Le rapport indique les images déplacées. Pour le parcours complet, garde `--group-variants` lors de la validation et de l'entraînement, en retirant seulement `--prepare-only` à l'étape suivante. Si un groupe perd toutes ses images annotées, il faut ajouter des captures originales indépendantes. Les noms et les hashes ne détectent pas toutes les scènes quasi identiques; la séparation des sessions de capture reste nécessaire et les variantes dans le test peuvent surpondérer une scène. Cette option ne désactive pas les validations de classes ou rectangles.
+
 La première exécution installe les dépendances dans un environnement Python isolé dans Ubuntu et télécharge les poids pré-entraînés YOLO11n. Il faut une connexion Internet, de l'espace disque et de la patience sur CPU. Les scripts ne téléversent pas le dataset et désactivent les intégrations facultatives de journalisation distante.
 
 Si Windows bloque les scripts PowerShell, tu peux lancer directement depuis Ubuntu (adapte les chemins à ton PC) :

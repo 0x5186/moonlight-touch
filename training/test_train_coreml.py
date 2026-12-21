@@ -7,14 +7,16 @@ from unittest.mock import patch
 import zipfile
 
 from PIL import Image
-from train_coreml import coco_box_to_yolo, prepare_dataset, export_detector
+from train_coreml import coco_box_to_yolo, prepare_dataset, export_detector, regroup_converted_images
 
 
-def make_zip(path, *, category='humanoid', bad_box=False, rounding_box=False, duplicate=False, aug_overlap=False, traversal=False):
+def make_zip(path, *, category='humanoid', bad_box=False, rounding_box=False, duplicate=False, aug_overlap=False, shared_variants=False, traversal=False):
     with zipfile.ZipFile(path, 'w') as archive:
         for index, split in enumerate(('train', 'valid', 'test')):
             # Include a real positive and a distinct empty-label image per split.
             files = [f'{split}_positive.jpg', f'{split}_background.jpg']
+            if shared_variants:
+                files.append(f'shared_jpg.rf.{split}.jpg')
             if aug_overlap:
                 files[0] = f'original_jpg.rf.{split}.jpg'
             images = []
@@ -25,6 +27,8 @@ def make_zip(path, *, category='humanoid', bad_box=False, rounding_box=False, du
                 archive.writestr(f'{split}/{filename}', buf.getvalue())
                 images.append({'id': i+1, 'file_name': filename, 'width': 100, 'height': 80})
             annotations = [{'id':1, 'image_id':1, 'category_id':1, 'bbox':([90,20,30,40] if bad_box else [70.01,20,30,40] if rounding_box else [10,20,30,40]), 'iscrowd':0}]
+            if shared_variants:
+                annotations.append({'id':2, 'image_id':3, 'category_id':1, 'bbox':[10,20,30,40], 'iscrowd':0})
             archive.writestr(f'{split}/_annotations.coco.json', json.dumps({'images':images, 'annotations':annotations, 'categories':[{'id':0,'name':category},{'id':1,'name':category}]}))
         if traversal:
             archive.writestr('../escape.txt','must not extract')
@@ -86,6 +90,44 @@ class PrepareTests(unittest.TestCase):
             root=Path(root); z=root/'images.zip'; make_zip(z,aug_overlap=True)
             with self.assertRaisesRegex(ValueError,'Variantes'):
                 prepare_dataset(z,root/'converted')
+    def test_regroup_preserves_all_variants_and_test_holdout(self):
+        with tempfile.TemporaryDirectory() as root:
+            root=Path(root); z=root/'images.zip'; make_zip(z,shared_variants=True)
+            _, report=prepare_dataset(z,root/'converted',group_variants=True)
+            self.assertEqual(report['regrouping']['images_moved'],2)
+            self.assertEqual(report['regrouping']['conflicting_groups'],1)
+            self.assertEqual(report['regrouping']['moves'],{'train->test':1,'val->test':1})
+            self.assertEqual([report['splits'][split]['images'] for split in ('train','val','test')],[2,2,5])
+            for split in ('train','val','test'):
+                images=list((root/'converted/images'/split).glob('*.jpg'))
+                labels=list((root/'converted/labels'/split).glob('*.txt'))
+                self.assertEqual({p.stem for p in images},{p.stem for p in labels})
+            self.assertTrue((root/'converted/images/test/group-train-000002.jpg').exists())
+            self.assertTrue((root/'converted/labels/test/group-train-000002.txt').exists())
+            with zipfile.ZipFile(z) as original:
+                self.assertIn('train/shared_jpg.rf.train.jpg',original.namelist())
+    def test_regroup_rejects_empty_positive_split(self):
+        with tempfile.TemporaryDirectory() as root:
+            root=Path(root); z=root/'images.zip'; make_zip(z,aug_overlap=True)
+            with self.assertRaisesRegex(ValueError,'aucune image annotée positive'):
+                prepare_dataset(z,root/'converted',group_variants=True)
+    def test_regroup_transitive_source_and_hash(self):
+        with tempfile.TemporaryDirectory() as root:
+            root=Path(root)
+            items=[]
+            for split, source, digest in [('train','a','h1'),('val','a','h2'),('test','b','h2')]:
+                image_dir=root/'images'/split
+                label_dir=root/'labels'/split
+                image_dir.mkdir(parents=True)
+                label_dir.mkdir(parents=True)
+                image=image_dir/'000001.jpg'; label=label_dir/'000001.txt'
+                image.write_text(split); label.write_text(split)
+                items.append(dict(split=split,source=source,digest=digest,image_path=image,label_path=label))
+            result=regroup_converted_images(items,root)
+            self.assertEqual(result['conflicting_groups'],1)
+            self.assertEqual(result['images_moved'],2)
+            self.assertEqual([item['split'] for item in items],['test']*3)
+            self.assertEqual({p.read_text() for p in (root/'labels/test').glob('*.txt')},{'train','val','test'})
     def test_reject_traversal(self):
         with tempfile.TemporaryDirectory() as root:
             root=Path(root); z=root/'images.zip'; make_zip(z,traversal=True)
