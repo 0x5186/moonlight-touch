@@ -29,6 +29,9 @@ CLASS_NAME = 'humanoid'
 MAX_ARCHIVE_BYTES = 2 * 1024**3
 MAX_ENTRY_BYTES = 50 * 1024**2
 MAX_ENTRIES = 25_000
+# COCO exporters may independently round each coordinate and dimension.
+# Cap the tolerated error in absolute pixels, not in image proportions.
+BOX_ROUNDING_TOLERANCE_PX = 0.02
 
 
 def require(condition, message):
@@ -66,7 +69,8 @@ def source_name(filename):
 def coco_box_to_yolo(box, width, height):
     require(isinstance(box, list) and len(box) == 4 and all(isinstance(v, (int, float)) and math.isfinite(v) for v in box), 'Rectangle COCO invalide.')
     x, y, w, h = box
-    require(w > 0 and h > 0 and x >= -1e-4 and y >= -1e-4 and x+w <= width+1e-4 and y+h <= height+1e-4,
+    eps = BOX_ROUNDING_TOLERANCE_PX + 1e-9
+    require(w > 0 and h > 0 and x >= -eps and y >= -eps and x+w <= width+eps and y+h <= height+eps,
             f'Rectangle hors image : {box}, dimensions {width}x{height}')
     left, top = max(x, 0), max(y, 0)
     right, bottom = min(x+w, width), min(y+h, height)
@@ -110,7 +114,7 @@ def prepare_dataset(zip_path, destination):
             image_dir.mkdir(parents=True)
             label_dir.mkdir(parents=True)
             seen_files = set()
-            box_count, negatives = 0, 0
+            box_count, negatives, clipped_count = 0, 0, 0
             for index, (image_id, im) in enumerate(images.items()):
                 name = im['file_name']
                 require(isinstance(name, str) and PurePosixPath(name).name == name and '\\' not in name and ':' not in name and name not in seen_files,
@@ -143,6 +147,9 @@ def prepare_dataset(zip_path, destination):
                 rows = []
                 for ann in annotations[image_id]:
                     normal = coco_box_to_yolo(ann['bbox'], width, height)
+                    x, y, w, h = ann['bbox']
+                    if x < 0 or y < 0 or x+w > width or y+h > height:
+                        clipped_count += 1
                     rows.append('0 ' + ' '.join(f'{v:.9f}' for v in normal))
                 if not rows:
                     negatives += 1
@@ -150,6 +157,9 @@ def prepare_dataset(zip_path, destination):
                 (image_dir / (stem + ext)).write_bytes(raw)
                 (label_dir / (stem + '.txt')).write_text('\n'.join(rows) + ('\n' if rows else ''), encoding='utf-8')
             report['splits'][split] = {'images': len(images), 'boxes': box_count, 'negative_images': negatives}
+            if clipped_count:
+                report['splits'][split]['rounding_clipped_boxes'] = clipped_count
+                report['warnings'].append(f'{split}: {clipped_count} rectangle(s) légèrement hors image, corrigé(s) dans la tolérance de {BOX_ROUNDING_TOLERANCE_PX} pixel.')
             if not negatives:
                 report['warnings'].append(f'{split}: aucune image sans humanoïde annoté.')
             if split != 'train' and len(images) < 20:

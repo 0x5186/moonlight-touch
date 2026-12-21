@@ -21,7 +21,7 @@ mon-dataset.zip
     image003.jpg
 ```
 
-Le nom `val/` est également accepté à la place de `valid/`. Un ZIP de simples JPEG, même avec des rectangles dessinés dans les pixels, ne suffit pas. Le JSON doit contenir les coordonnées des annotations.
+Le nom `val/` est également accepté à la place de `valid/`. Un ZIP de simples JPEG, même avec des rectangles dessinés dans les pixels, ne suffit pas. Le JSON doit contenir les coordonnées des annotations. Les très petits dépassements dus aux arrondis (au plus 0,02 pixel par bord) sont ramenés au bord de l'image et signalés dans le rapport. Les rectangles réellement hors image sont refusés.
 
 ## 2. Installer Ubuntu via WSL (une seule fois)
 
@@ -63,7 +63,23 @@ Depuis la racine du dépôt, commence par la vérification des annotations. Une 
 powershell -NoProfile -File .\training\train_windows.ps1 -PrepareOnly
 ```
 
-Puis démarre l'entraînement et l'export :
+Puis démarre l'entraînement et l'export. Python 3.12 est recommandé pour les dépendances épinglées. Si Ubuntu utilise Python 3.14, installe séparément Python 3.12, depuis Ubuntu, sans remplacer le Python du système :
+
+```bash
+python3 -m venv ~/.cache/moonlight-neural/python-bootstrap
+~/.cache/moonlight-neural/python-bootstrap/bin/python -m pip install uv
+~/.cache/moonlight-neural/python-bootstrap/bin/uv python install 3.12
+export NEURAL_PYTHON="$(~/.cache/moonlight-neural/python-bootstrap/bin/uv python find 3.12)"
+"$NEURAL_PYTHON" --version
+```
+
+[Documentation uv](https://docs.astral.sh/uv/guides/install-python/). Dans ce cas lance ensuite le script depuis **ce même terminal Ubuntu**, par exemple :
+
+```bash
+bash training/train_wsl.sh "/mnt/c/Users/TON_NOM/Downloads/mon-dataset.zip" --output /mnt/c/Users/TON_NOM/Downloads/Neural-results
+```
+
+Si tu utilises déjà une version compatible de Python dans Ubuntu, tu peux lancer depuis PowerShell comme auparavant :
 
 ```powershell
 powershell -NoProfile -File .\training\train_windows.ps1
@@ -103,4 +119,4 @@ Garde la même valeur de ImageSize si tu l'avais modifiée.
 
 ## État des vérifications
 
-Le convertisseur COCO et les contrôles d'annotations ont des tests sur images synthétiques ; l'orchestration export/ZIP est couverte avec une simulation. Un véritable entraînement, un export Core ML et l'import sur iPhone restent à valider avec ton dataset. Le script contrôle le format du paquet exporté, mais ne garantit ni la qualité du détecteur, ni sa vitesse sur iPhone. Vérifie également les licences des outils, poids et données avant une éventuelle redistribution.
+Le convertisseur COCO, les contrôles d'annotations et la correction des arrondis ont des tests sur images synthétiques ; l'orchestration export/ZIP est couverte avec une simulation. Un véritable entraînement, un export Core ML et l'import sur iPhone restent à valider avec ton dataset. Le script contrôle le format du paquet exporté, mais ne garantit ni la qualité du détecteur, ni sa vitesse sur iPhone. Vérifie également les licences des outils, poids et données avant une éventuelle redistribution.

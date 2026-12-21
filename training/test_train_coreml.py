@@ -10,7 +10,7 @@ from PIL import Image
 from train_coreml import coco_box_to_yolo, prepare_dataset, export_detector
 
 
-def make_zip(path, *, category='humanoid', bad_box=False, duplicate=False, aug_overlap=False, traversal=False):
+def make_zip(path, *, category='humanoid', bad_box=False, rounding_box=False, duplicate=False, aug_overlap=False, traversal=False):
     with zipfile.ZipFile(path, 'w') as archive:
         for index, split in enumerate(('train', 'valid', 'test')):
             # Include a real positive and a distinct empty-label image per split.
@@ -24,7 +24,7 @@ def make_zip(path, *, category='humanoid', bad_box=False, duplicate=False, aug_o
                 Image.new('RGB',(100,80),(shade,shade,shade)).save(buf, format='JPEG')
                 archive.writestr(f'{split}/{filename}', buf.getvalue())
                 images.append({'id': i+1, 'file_name': filename, 'width': 100, 'height': 80})
-            annotations = [{'id':1, 'image_id':1, 'category_id':1, 'bbox':[10,20,30,40] if not bad_box else [90,20,30,40], 'iscrowd':0}]
+            annotations = [{'id':1, 'image_id':1, 'category_id':1, 'bbox':([90,20,30,40] if bad_box else [70.01,20,30,40] if rounding_box else [10,20,30,40]), 'iscrowd':0}]
             archive.writestr(f'{split}/_annotations.coco.json', json.dumps({'images':images, 'annotations':annotations, 'categories':[{'id':0,'name':category},{'id':1,'name':category}]}))
         if traversal:
             archive.writestr('../escape.txt','must not extract')
@@ -33,6 +33,30 @@ def make_zip(path, *, category='humanoid', bad_box=False, duplicate=False, aug_o
 class PrepareTests(unittest.TestCase):
     def test_normalization(self):
         self.assertEqual(coco_box_to_yolo([10,20,30,40],100,80),(0.25,0.5,0.3,0.5))
+    def test_accept_and_clip_small_rounding_overflow(self):
+        for box, clipped in [
+            ([70.01,20,30,60], (70.01,20,100,80)),
+            ([-0.01,-0.01,30,40], (0,0,29.99,39.99)),
+            ([70.02,20,30,60.02], (70.02,20,100,80)),
+        ]:
+            with self.subTest(box=box):
+                x,y,w,h = coco_box_to_yolo(box,100,80)
+                expected_left,expected_top,expected_right,expected_bottom = clipped
+                self.assertAlmostEqual((x-w/2)*100,expected_left)
+                self.assertAlmostEqual((x+w/2)*100,expected_right)
+                self.assertAlmostEqual((y-h/2)*80,expected_top)
+                self.assertAlmostEqual((y+h/2)*80,expected_bottom)
+    def test_reject_outside_tolerance_or_empty_box(self):
+        for box in ([70.03,20,30,40],[-0.03,20,30,40],[70,20,30,60.03],[-0.01,20,0.005,40],[10,20,0,40]):
+            with self.subTest(box=box):
+                with self.assertRaises(ValueError):
+                    coco_box_to_yolo(box,100,80)
+    def test_report_clipped_boxes(self):
+        with tempfile.TemporaryDirectory() as root:
+            root=Path(root); z=root/'images.zip'; make_zip(z,rounding_box=True)
+            _, report=prepare_dataset(z,root/'converted')
+            self.assertEqual(report['splits']['train']['rounding_clipped_boxes'],1)
+            self.assertTrue(any('corrigé(s)' in warning for warning in report['warnings']))
     def test_happy_path_and_negatives(self):
         with tempfile.TemporaryDirectory() as root:
             root=Path(root); z=root/'images.zip'; make_zip(z)
