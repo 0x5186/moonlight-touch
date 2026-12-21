@@ -7,6 +7,9 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		A8F0E1010000000000000001 /* MoonlightNeuralCoach.m in Sources */ = {isa = PBXBuildFile; fileRef = A8F0E1010000000000000003 /* MoonlightNeuralCoach.m */; };
+		A8F0E1010000000000000006 /* ReplayKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = A8F0E1010000000000000004 /* ReplayKit.framework */; };
+		A8F0E1010000000000000007 /* Vision.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = A8F0E1010000000000000005 /* Vision.framework */; };
 		693B3A9B218638CD00982F7B /* Settings.bundle in Resources */ = {isa = PBXBuildFile; fileRef = 693B3A9A218638CD00982F7B /* Settings.bundle */; };
 		98181BED2791281100E43572 /* CoreMotion.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 98181BEC2791281100E43572 /* CoreMotion.framework */; };
 		9819CC14254F107A008A7C8E /* RelativeTouchHandler.m in Sources */ = {isa = PBXBuildFile; fileRef = 9819CC13254F107A008A7C8E /* RelativeTouchHandler.m */; };
@@ -199,6 +202,10 @@
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
+		A8F0E1010000000000000002 /* MoonlightNeuralCoach.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = MoonlightNeuralCoach.h; sourceTree = "<group>"; };
+		A8F0E1010000000000000003 /* MoonlightNeuralCoach.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = MoonlightNeuralCoach.m; sourceTree = "<group>"; };
+		A8F0E1010000000000000004 /* ReplayKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = ReplayKit.framework; path = System/Library/Frameworks/ReplayKit.framework; sourceTree = SDKROOT; };
+		A8F0E1010000000000000005 /* Vision.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Vision.framework; path = System/Library/Frameworks/Vision.framework; sourceTree = SDKROOT; };
 		566E9D2B2770B23A00EF7BFE /* Moonlight v1.7.xcdatamodel */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcdatamodel; path = "Moonlight v1.7.xcdatamodel"; sourceTree = "<group>"; };
 		693B3A9A218638CD00982F7B /* Settings.bundle */ = {isa = PBXFileReference; lastKnownFileType = "wrapper.plug-in"; path = Settings.bundle; sourceTree = "<group>"; };
 		9803CCAB254F9EAF00EE185E /* ConnectionCallbacks.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = ConnectionCallbacks.h; sourceTree = "<group>"; };
@@ -386,6 +393,8 @@
 				FB290CF419B2C406004C83CF /* CoreGraphics.framework in Frameworks */,
 				FB290CF819B2C406004C83CF /* CoreData.framework in Frameworks */,
 				98181BED2791281100E43572 /* CoreMotion.framework in Frameworks */,
+				A8F0E1010000000000000006 /* ReplayKit.framework in Frameworks */,
+				A8F0E1010000000000000007 /* Vision.framework in Frameworks */,
 				F74BEF9C2C1A705600224667 /* OpenSSL in Frameworks */,
 				98882A072AF60F7200C5A11C /* libavformat.a in Frameworks */,
 				FB290CF619B2C406004C83CF /* UIKit.framework in Frameworks */,
@@ -460,6 +469,8 @@
 				98882A092AF60F9000C5A11C /* libavutil.a */,
 				98B9CE6C27B2144B00B473C4 /* AVKit.framework */,
 				98181BEC2791281100E43572 /* CoreMotion.framework */,
+				A8F0E1010000000000000004 /* ReplayKit.framework */,
+				A8F0E1010000000000000005 /* Vision.framework */,
 				A10000012F00000100000001 /* SDL3.xcframework */,
 				9865DC3B2132922E0005B9B9 /* GameController.framework */,
 				FB1A67E921324DF300507771 /* libxml2.tbd */,
@@ -608,6 +619,8 @@
 				FB89462519F646E200339C8A /* MainFrameViewController.m */,
 				FB89462619F646E200339C8A /* StreamFrameViewController.h */,
 				FB89462719F646E200339C8A /* StreamFrameViewController.m */,
+				A8F0E1010000000000000002 /* MoonlightNeuralCoach.h */,
+				A8F0E1010000000000000003 /* MoonlightNeuralCoach.m */,
 				FBD3494E19FF2174002D2A60 /* SettingsViewController.h */,
 				FBD3494F19FF2174002D2A60 /* SettingsViewController.m */,
 				FB4A23B61A9D3637004D2EF2 /* LoadingFrameViewController.h */,
@@ -978,6 +991,7 @@
 				FBD1C8E21A8AD71400C6703C /* Logger.m in Sources */,
 				FB1D599A1BBCCD7E00F482CA /* AppCollectionView.m in Sources */,
 				FB89463619F646E200339C8A /* StreamFrameViewController.m in Sources */,
+				A8F0E1010000000000000001 /* MoonlightNeuralCoach.m in Sources */,
 				9827E7A32514366900F25707 /* HapticContext.m in Sources */,
 				9832D1361BBCD5C50036EF48 /* TemporaryApp.m in Sources */,
 				98D585701C0ED0E800F6CC00 /* TemporarySettings.m in Sources */,

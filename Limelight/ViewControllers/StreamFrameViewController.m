@@ -12,6 +12,9 @@
 #import "StreamManager.h"
 #import "ControllerSupport.h"
 #import "DataManager.h"
+#if !TARGET_OS_TV
+#import "MoonlightNeuralCoach.h"
+#endif
 
 #include <sys/socket.h>
 #include <netinet/in.h>
@@ -274,7 +277,7 @@ static void TouchRestoreProfileController(NSDictionary *profile, ControllerSuppo
 }
 
 typedef NS_ENUM(NSInteger, TouchMenuPage) {
-    TouchMenuHome, TouchMenuAim, TouchMenuMovement, TouchMenuPatterns, TouchMenuMouse, TouchMenuButtons, TouchMenuProfiles, TouchMenuProfile
+    TouchMenuHome, TouchMenuAim, TouchMenuMovement, TouchMenuPatterns, TouchMenuMouse, TouchMenuButtons, TouchMenuProfiles, TouchMenuProfile, TouchMenuNeural
 };
 
 // A normal scrollable settings screen, not an alert. Every control updates
@@ -287,6 +290,7 @@ typedef NS_ENUM(NSInteger, TouchMenuPage) {
 @property (nonatomic, strong) NSArray<NSDictionary *> *sections;
 @property (nonatomic, copy) NSString *profileID;
 @property (nonatomic, copy) NSString *profileStatus;
+@property (nonatomic, strong) MoonlightNeuralCoach *neuralCoach;
 @end
 
 @implementation TouchStreamSettingsController
@@ -323,7 +327,17 @@ typedef NS_ENUM(NSInteger, TouchMenuPage) {
         }
         if (full) [main addObject:[self item:@"profiles" title:@"Profils" detail:@"Sauvegarder et charger tes configurations." kind:@"link"]];
         return @[[self group:@"Contrôles" rows:main],
+                 [self group:@"Moonlight Neural" rows:@[[self item:@"neural" title:@"Analyse vidéo (expérimental)" detail:@"Coach local, volontaire et sans modification des contrôles." kind:@"link"]]],
                  [self group:@"Session" rows:@[[self item:@"disconnect" title:@"Déconnexion" detail:@"Arrêter le streaming." kind:@"danger"]]]];
+    }
+    if (self.page==TouchMenuNeural) {
+        return @[
+            [self group:@"Analyse locale" rows:@[
+                [self item:@"neural30" title:@"Démarrer / passer à 30 i/s" detail:@"Mode recommandé. Capture de l’écran de Moonlight après autorisation iOS." kind:@"link"],
+                [self item:@"neural60" title:@"Démarrer / passer à 60 i/s" detail:@"Mode performance expérimental. Cadence réelle variable." kind:@"link"],
+                [self item:@"neuralStop" title:@"Arrêter l’analyse" detail:@"Libère la capture. Aucun enregistrement ni envoi de vidéo." kind:@"danger"]]],
+            [self group:@"Diagnostic" rows:@[[self item:@"neuralReport" title:@"Mesures de la session" detail:[self.neuralCoach report] kind:@"info"]]]
+        ];
     }
     if (self.page==TouchMenuProfiles) {
         NSMutableArray *rows=[NSMutableArray array];
@@ -422,7 +436,7 @@ typedef NS_ENUM(NSInteger, TouchMenuPage) {
 }
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title=@[@"Moonlight Touch",@"Sensibilité",@"Déplacement",@"Assistances tactiles",@"Clavier / souris",@"Activation des boutons",@"Profils",@"Profil"][self.page];
+    self.title=@[@"Moonlight Touch",@"Sensibilité",@"Déplacement",@"Assistances tactiles",@"Clavier / souris",@"Activation des boutons",@"Profils",@"Profil",@"Moonlight Neural"][self.page];
     self.navigationItem.rightBarButtonItem=[[UIBarButtonItem alloc] initWithTitle:@"Reprendre" style:UIBarButtonItemStyleDone target:self action:@selector(resume)];
     self.navigationItem.backBarButtonItem=[[UIBarButtonItem alloc] initWithTitle:@"Retour" style:UIBarButtonItemStylePlain target:nil action:nil];
     self.tableView.rowHeight=UITableViewAutomaticDimension;
@@ -503,7 +517,7 @@ typedef NS_ENUM(NSInteger, TouchMenuPage) {
 
 - (void)openPage:(TouchMenuPage)page {
     TouchStreamSettingsController *next=[[TouchStreamSettingsController alloc] initWithStyle:UITableViewStyleGrouped];
-    next.page=page; next.support=self.support; next.streamView=self.streamView; next.finish=self.finish;
+    next.page=page; next.support=self.support; next.streamView=self.streamView; next.finish=self.finish; next.neuralCoach=self.neuralCoach;
     [self.navigationController pushViewController:next animated:YES];
 }
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return self.sections.count; }
@@ -673,6 +687,8 @@ typedef NS_ENUM(NSInteger, TouchMenuPage) {
     else if ([key isEqualToString:@"mouse"]) [self openPage:TouchMenuMouse];
     else if ([key isEqualToString:@"buttons"]) [self openPage:TouchMenuButtons];
     else if ([key isEqualToString:@"profiles"]) [self openPage:TouchMenuProfiles];
+    else if ([key isEqualToString:@"neural"]) [self openPage:TouchMenuNeural];
+    else if ([key isEqualToString:@"neural30"] || [key isEqualToString:@"neural60"] || [key isEqualToString:@"neuralStop"]) { if (self.finish) self.finish(key); }
     else if ([key hasPrefix:@"profile:"]) [self openProfile:[key substringFromIndex:8]];
     else if ([key isEqualToString:@"newProfile"]) [self editProfileName:nil];
     else if (self.page==TouchMenuProfile) [self performProfileAction:key];
@@ -722,6 +738,8 @@ typedef NS_ENUM(NSInteger, TouchMenuPage) {
     UIScreenEdgePanGestureRecognizer *_exitSwipeRecognizer;
     UINavigationController *_touchSettingsNavigation;
     BOOL _touchStreamEnded;
+    BOOL _neuralStreamReady;
+    MoonlightNeuralCoach *_neuralCoach;
 #endif
 }
 
@@ -731,8 +749,21 @@ typedef NS_ENUM(NSInteger, TouchMenuPage) {
     
 #if !TARGET_OS_TV
     [[self revealViewController] setPrimaryViewController:self];
+    if (!_touchSettingsNavigation && !_touchStreamEnded && UIApplication.sharedApplication.applicationState==UIApplicationStateActive) [_neuralCoach setPaused:NO];
 #endif
 }
+
+#if !TARGET_OS_TV
+- (void)viewWillDisappear:(BOOL)animated {
+    [super viewWillDisappear:animated];
+    [_neuralCoach setPaused:YES];
+}
+- (void)stopNeuralCoach {
+    MoonlightNeuralCoach *coach=_neuralCoach;
+    if (NSThread.isMainThread) [coach stop];
+    else dispatch_async(dispatch_get_main_queue(), ^{ [coach stop]; });
+}
+#endif
 
 #if TARGET_OS_TV
 - (void)controllerPauseButtonPressed:(id)sender { }
@@ -777,6 +808,7 @@ typedef NS_ENUM(NSInteger, TouchMenuPage) {
     _spinner.center = CGPointMake(self.view.frame.size.width / 2, self.view.frame.size.height / 2 - _stageLabel.frame.size.height - _spinner.frame.size.height);
     
 #if !TARGET_OS_TV
+    _neuralCoach=[[MoonlightNeuralCoach alloc] init];
     NSDictionary *startupProfile=TouchStartupProfile();
     TouchRestoreProfilePreferences(startupProfile);
 #endif
@@ -897,6 +929,9 @@ typedef NS_ENUM(NSInteger, TouchMenuPage) {
 - (void)willMoveToParentViewController:(UIViewController *)parent {
     // Only cleanup when we're being destroyed
     if (parent == nil) {
+#if !TARGET_OS_TV
+        [self stopNeuralCoach];
+#endif
         [_streamView releaseTouchInputs];
         [_controllerSupport cleanup];
         [UIApplication sharedApplication].idleTimerDisabled = NO;
@@ -988,6 +1023,8 @@ typedef NS_ENUM(NSInteger, TouchMenuPage) {
 - (void) returnToMainFrame {
 #if !TARGET_OS_TV
     _touchStreamEnded=YES;
+    _neuralStreamReady=NO;
+    [self stopNeuralCoach];
     if (_touchSettingsNavigation) {
         [_touchSettingsNavigation dismissViewControllerAnimated:NO completion:nil];
         _touchSettingsNavigation=nil;
@@ -1006,6 +1043,9 @@ typedef NS_ENUM(NSInteger, TouchMenuPage) {
 
 // This will fire if the user opens control center or gets a low battery message
 - (void)applicationWillResignActive:(NSNotification *)notification {
+#if !TARGET_OS_TV
+    [_neuralCoach setPaused:YES];
+#endif
     [_controllerSupport setTouchPatternAvailable:NO];
     [_streamView releaseTouchInputs];
     if (_inactivityTimer != nil) {
@@ -1037,6 +1077,9 @@ typedef NS_ENUM(NSInteger, TouchMenuPage) {
         && !_touchSettingsNavigation && !_touchStreamEnded
 #endif
         ) {
+        #if !TARGET_OS_TV
+        if (!self.presentedViewController) [_neuralCoach setPaused:NO];
+        #endif
         [_controllerSupport setTouchPatternAvailable:![_streamView isMNKMode] &&
             [_streamView getCurrentOscState]==OnScreenControlsLevelFull];
     }
@@ -1084,7 +1127,8 @@ typedef NS_ENUM(NSInteger, TouchMenuPage) {
     [_controllerSupport setTouchPatternAvailable:NO];
     [_streamView releaseTouchInputs];
     TouchStreamSettingsController *panel=[[TouchStreamSettingsController alloc] initWithStyle:UITableViewStyleGrouped];
-    panel.page=TouchMenuHome; panel.streamView=_streamView; panel.support=_controllerSupport;
+    [_neuralCoach setPaused:YES];
+    panel.page=TouchMenuHome; panel.streamView=_streamView; panel.support=_controllerSupport; panel.neuralCoach=_neuralCoach;
     __weak StreamFrameViewController *weakSelf=self;
     panel.finish=^(NSString *action) {
         StreamFrameViewController *strongSelf=weakSelf;
@@ -1101,6 +1145,17 @@ typedef NS_ENUM(NSInteger, TouchMenuPage) {
             [strongSelf->_controllerSupport setTouchPatternAvailable:available];
             if ([action isEqualToString:@"hud"]) [strongSelf->_streamView beginHUDEditing];
             else if ([action isEqualToString:@"bindings"]) [strongSelf showMNKBindingsPage:0];
+            else if ([action isEqualToString:@"neuralStop"]) [strongSelf stopNeuralCoach];
+            else if ([action isEqualToString:@"neural30"] || [action isEqualToString:@"neural60"]) {
+                if (strongSelf->_neuralStreamReady && UIApplication.sharedApplication.applicationState==UIApplicationStateActive) {
+                    [strongSelf->_neuralCoach setPaused:NO];
+                    [strongSelf->_neuralCoach startWithTargetFPS:[action isEqualToString:@"neural60"]?60:30];
+                } else {
+                    UIAlertController *notice=[UIAlertController alertControllerWithTitle:@"Moonlight Neural" message:@"Attends que le stream soit connecté avant de lancer l’analyse." preferredStyle:UIAlertControllerStyleAlert];
+                    [notice addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
+                    [strongSelf presentViewController:notice animated:YES completion:nil];
+                }
+            } else if (UIApplication.sharedApplication.applicationState==UIApplicationStateActive) [strongSelf->_neuralCoach setPaused:NO];
         }];
     };
     UINavigationController *nav=[[UINavigationController alloc] initWithRootViewController:panel];
@@ -1131,6 +1186,7 @@ typedef NS_ENUM(NSInteger, TouchMenuPage) {
     dispatch_async(dispatch_get_main_queue(), ^{
         #if !TARGET_OS_TV
         self->_touchStreamEnded=NO;
+        self->_neuralStreamReady=YES;
         #endif
         // Leave the spinner spinning until it's obscured by
         // the first frame of video.
@@ -1159,6 +1215,8 @@ typedef NS_ENUM(NSInteger, TouchMenuPage) {
     dispatch_async(dispatch_get_main_queue(), ^{
 #if !TARGET_OS_TV
         self->_touchStreamEnded=YES;
+        self->_neuralStreamReady=NO;
+        [self stopNeuralCoach];
         if (self->_touchSettingsNavigation) {
             [self->_touchSettingsNavigation dismissViewControllerAnimated:NO completion:nil];
             self->_touchSettingsNavigation=nil;
