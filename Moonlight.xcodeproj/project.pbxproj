@@ -7,6 +7,7 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		A8F0E1030000000000000001 /* CoreML.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = A8F0E1030000000000000002 /* CoreML.framework */; };
 		A8F0E1020000000000000001 /* NeuralStudioViewController.m in Sources */ = {isa = PBXBuildFile; fileRef = A8F0E1020000000000000003 /* NeuralStudioViewController.m */; };
 		A8F0E1020000000000000006 /* UniformTypeIdentifiers.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = A8F0E1020000000000000004 /* UniformTypeIdentifiers.framework */; };
 		A8F0E1020000000000000007 /* ImageIO.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = A8F0E1020000000000000005 /* ImageIO.framework */; };
@@ -205,6 +206,7 @@
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
+		A8F0E1030000000000000002 /* CoreML.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = CoreML.framework; path = System/Library/Frameworks/CoreML.framework; sourceTree = SDKROOT; };
 		A8F0E1020000000000000002 /* NeuralStudioViewController.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = NeuralStudioViewController.h; sourceTree = "<group>"; };
 		A8F0E1020000000000000003 /* NeuralStudioViewController.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = NeuralStudioViewController.m; sourceTree = "<group>"; };
 		A8F0E1020000000000000004 /* UniformTypeIdentifiers.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = UniformTypeIdentifiers.framework; path = System/Library/Frameworks/UniformTypeIdentifiers.framework; sourceTree = SDKROOT; };
@@ -402,6 +404,7 @@
 				98181BED2791281100E43572 /* CoreMotion.framework in Frameworks */,
 				A8F0E1010000000000000006 /* ReplayKit.framework in Frameworks */,
 				A8F0E1010000000000000007 /* Vision.framework in Frameworks */,
+				A8F0E1030000000000000001 /* CoreML.framework in Frameworks */,
 				A8F0E1020000000000000006 /* UniformTypeIdentifiers.framework in Frameworks */,
 				A8F0E1020000000000000007 /* ImageIO.framework in Frameworks */,
 				F74BEF9C2C1A705600224667 /* OpenSSL in Frameworks */,
@@ -480,6 +483,7 @@
 				98181BEC2791281100E43572 /* CoreMotion.framework */,
 				A8F0E1010000000000000004 /* ReplayKit.framework */,
 				A8F0E1010000000000000005 /* Vision.framework */,
+				A8F0E1030000000000000002 /* CoreML.framework */,
 				A8F0E1020000000000000004 /* UniformTypeIdentifiers.framework */,
 				A8F0E1020000000000000005 /* ImageIO.framework */,
 				A10000012F00000100000001 /* SDL3.xcframework */,

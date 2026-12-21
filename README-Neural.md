@@ -1,6 +1,14 @@
-# Moonlight Neural — prototype 0.3 (iOS)
+# Moonlight Neural — prototype 0.4 (iOS)
 
 This experimental, opt-in, read-only module measures the local video presentation pipeline for a coaching feature in a user's own training game. It does not send game inputs, track targets, or change aim. Existing Moonlight streaming, HUD, controller profiles and Sunshine compatibility are unchanged.
+
+## New in 0.4: install a real Core ML detector
+
+Neural Studio supports a local `.mlmodel` or `.mlpackage` (up to 150 MiB). For a real downloadable **general-purpose** detector, use Apple's [YOLOv3TinyFP16.mlmodel (17.7 MB)](https://ml-assets.apple.com/coreml/models/Image/ObjectDetection/YOLOv3Tiny/YOLOv3TinyFP16.mlmodel) from its [Core ML Models catalogue](https://developer.apple.com/machine-learning/models/). The model is not embedded in this repository or downloaded automatically. Save it in Files, open Moonlight's home-screen Neural Studio, import/replace the Core ML model, wait for the local compilation and validation, then choose a still image.
+
+The Studio preserves the previous model on failure, stores the compiled model privately across launches and accepts only Vision-compatible object detection outputs (`VNRecognizedObjectObservation`). It displays only the generic categories `person`, `human`, `humanoid`, `people`, and `mannequin` on a manually selected image. Raw YOLO tensors/classifiers need a different export with compatible object-detection outputs; they are not silently treated as detections. General-purpose COCO models are not guaranteed to recognize game art. No live stream, aim correction, input control or overlay is connected to this detector. The ZIP dataset continues to be stored separately; training happens outside the app.
+
+Device validation: import the Apple model, verify a still photo containing a person and one without people, restart Studio, verify the model stays selected, attempt an incompatible model, verify an unsuccessful import preserves the previous model, then remove it to revert to built-in Vision.
 
 ## New in 0.3: offline Neural Studio
 

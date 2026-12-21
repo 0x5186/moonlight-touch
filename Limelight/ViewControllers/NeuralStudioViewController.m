@@ -1,16 +1,20 @@
 #import "NeuralStudioViewController.h"
 #import <Vision/Vision.h>
+#import <CoreML/CoreML.h>
 #import <ImageIO/ImageIO.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import <math.h>
 #import <string.h>
 #import <QuartzCore/QuartzCore.h>
 
-typedef NS_ENUM(NSUInteger, StudioPickerPurpose) { StudioPickImage, StudioPickDataset, StudioExportDataset };
+typedef NS_ENUM(NSUInteger, StudioPickerPurpose) { StudioPickImage, StudioPickDataset, StudioExportDataset, StudioPickModel };
 static NSString *const StudioDatasetFileKey = @"NeuralStudioDatasetFile";
 static NSString *const StudioDatasetNameKey = @"NeuralStudioDatasetName";
 static const unsigned long long StudioDatasetLimit = 250ULL * 1024 * 1024;
 static const unsigned long long StudioImageLimit = 32ULL * 1024 * 1024;
+static const unsigned long long StudioModelLimit = 150ULL * 1024 * 1024;
+static NSString *const StudioModelFileKey=@"NeuralStudioModelFile";
+static NSString *const StudioModelNameKey=@"NeuralStudioModelName";
 
 static NSURL *StudioDatasetDirectory(NSError **error) {
     NSFileManager *fm=NSFileManager.defaultManager;
@@ -46,6 +50,142 @@ static BOOL StudioCheckSize(NSURL *url, unsigned long long limit, NSError **erro
         return NO;
     }
     return YES;
+}
+
+static NSURL *StudioModelDirectory(NSError **error) {
+    NSFileManager *fm=NSFileManager.defaultManager;
+    NSURL *support=[fm URLForDirectory:NSApplicationSupportDirectory inDomain:NSUserDomainMask appropriateForURL:nil create:YES error:error];
+    if (!support) return nil;
+    NSURL *directory=[support URLByAppendingPathComponent:@"NeuralModels" isDirectory:YES];
+    if (![fm createDirectoryAtURL:directory withIntermediateDirectories:YES attributes:nil error:error]) return nil;
+    [directory setResourceValue:@YES forKey:NSURLIsExcludedFromBackupKey error:NULL];
+    return directory;
+}
+
+static NSURL *StudioCurrentModel(void) {
+    NSString *file=[NSUserDefaults.standardUserDefaults stringForKey:StudioModelFileKey];
+    if (!file.length || ![file.pathExtension.lowercaseString isEqualToString:@"mlmodelc"] ||
+        ![file.lastPathComponent isEqualToString:file]) return nil;
+    NSURL *url=[StudioModelDirectory(NULL) URLByAppendingPathComponent:file isDirectory:YES];
+    BOOL directory=NO;
+    if (!url || ![NSFileManager.defaultManager fileExistsAtPath:url.path isDirectory:&directory] || !directory) return nil;
+    return url;
+}
+
+static BOOL StudioCheckModelSource(NSURL *url, NSError **error) {
+    NSString *ext=url.pathExtension.lowercaseString;
+    NSNumber *isLink=nil;
+    if (![url getResourceValue:&isLink forKey:NSURLIsSymbolicLinkKey error:error]) return NO;
+    if (isLink.boolValue) { if (error) *error=StudioError(@"Les liens symboliques ne sont pas acceptés."); return NO; }
+    if ([ext isEqualToString:@"mlmodel"]) return StudioCheckSize(url,StudioModelLimit,error);
+    if (![ext isEqualToString:@"mlpackage"]) {
+        if (error) *error=StudioError(@"Choisis un modèle .mlmodel ou .mlpackage, pas un ZIP de données.");
+        return NO;
+    }
+    NSNumber *directory=nil;
+    if (![url getResourceValue:&directory forKey:NSURLIsDirectoryKey error:error]) return NO;
+    if (!directory.boolValue) { if (error) *error=StudioError(@"Paquet Core ML invalide."); return NO; }
+    NSArray *keys=@[NSURLIsSymbolicLinkKey,NSURLIsDirectoryKey,NSURLIsRegularFileKey,NSURLFileSizeKey];
+    __block NSError *enumerationError=nil;
+    NSDirectoryEnumerator<NSURL *> *enumerator=[NSFileManager.defaultManager enumeratorAtURL:url includingPropertiesForKeys:keys options:0 errorHandler:^BOOL(NSURL *failedURL,NSError *failure) {
+        enumerationError=failure;
+        return NO;
+    }];
+    if (!enumerator) { if (error) *error=StudioError(@"Impossible de lire le paquet Core ML."); return NO; }
+    unsigned long long total=0;
+    NSUInteger entries=0;
+    for (NSURL *member in enumerator) {
+        NSDictionary *values=[member resourceValuesForKeys:keys error:error];
+        if (!values) return NO;
+        BOOL link=[values[NSURLIsSymbolicLinkKey] boolValue];
+        BOOL dir=[values[NSURLIsDirectoryKey] boolValue];
+        BOOL regular=[values[NSURLIsRegularFileKey] boolValue];
+        if (link || (!dir && !regular) || ++entries>2000) {
+            if (error) *error=StudioError(@"Paquet Core ML invalide ou trop complexe.");
+            return NO;
+        }
+        if (regular) {
+            unsigned long long size=[values[NSURLFileSizeKey] unsignedLongLongValue];
+            if (size>StudioModelLimit-total) {
+                if (error) *error=StudioError(@"Paquet Core ML trop volumineux (maximum 150 Mio).");
+                return NO;
+            }
+            total+=size;
+        }
+    }
+    if (enumerationError || !total) {
+        if (error) *error=enumerationError ?: StudioError(@"Paquet Core ML vide.");
+        return NO;
+    }
+    return YES;
+}
+
+static VNCoreMLModel *StudioLoadCoreML(NSURL *compiled, NSError **error) {
+    MLModelConfiguration *configuration=[[MLModelConfiguration alloc] init];
+    configuration.computeUnits=MLComputeUnitsAll;
+    MLModel *model=[MLModel modelWithContentsOfURL:compiled configuration:configuration error:error];
+    if (!model) return nil;
+    return [VNCoreMLModel modelForMLModel:model error:error];
+}
+
+static VNCoreMLRequest *StudioObjectRequest(VNCoreMLModel *model) {
+    VNCoreMLRequest *request=[[VNCoreMLRequest alloc] initWithModel:model completionHandler:nil];
+    request.imageCropAndScaleOption=VNImageCropAndScaleOptionScaleFill;
+    return request;
+}
+
+// A plain-image smoke test distinguishes Vision-compatible object detectors
+// from classifiers and raw-tensor models. It is not a detection-accuracy test.
+static BOOL StudioValidateDetector(VNCoreMLModel *model,NSError **error) {
+    CGColorSpaceRef space=CGColorSpaceCreateDeviceRGB();
+    if (!space) { if (error) *error=StudioError(@"Impossible de préparer l’image de test."); return NO; }
+    CGContextRef context=CGBitmapContextCreate(NULL,32,32,8,32*4,space,kCGImageAlphaPremultipliedLast);
+    CGColorSpaceRelease(space);
+    if (!context) { if (error) *error=StudioError(@"Impossible de préparer l’image de test."); return NO; }
+    CGContextSetRGBFillColor(context,0.5,0.5,0.5,1.0);
+    CGContextFillRect(context,CGRectMake(0,0,32,32));
+    CGImageRef image=CGBitmapContextCreateImage(context);
+    CGContextRelease(context);
+    if (!image) { if (error) *error=StudioError(@"Impossible de préparer l’image de test."); return NO; }
+    VNCoreMLRequest *request=StudioObjectRequest(model);
+    VNImageRequestHandler *handler=[[VNImageRequestHandler alloc] initWithCGImage:image options:@{}];
+    BOOL ok=[handler performRequests:@[request] error:error];
+    CGImageRelease(image);
+    if (!ok) return NO;
+    for (id result in request.results) {
+        if (![result isKindOfClass:VNRecognizedObjectObservation.class]) {
+            if (error) *error=StudioError(@"Sortie non compatible : il faut un détecteur Core ML avec résultats d’objets Vision, pas un classifieur ou des tenseurs bruts.");
+            return NO;
+        }
+    }
+    return YES;
+}
+
+static NSURL *StudioCompileModel(NSURL *source,VNCoreMLModel **loaded,NSError **error) {
+    if (!StudioCheckModelSource(source,error)) return nil;
+    // Called only on the private Studio worker queue.
+    NSURL *compiled=[MLModel compileModelAtURL:source error:error];
+    if (!compiled) return nil;
+    NSURL *directory=StudioModelDirectory(error);
+    if (!directory) { [NSFileManager.defaultManager removeItemAtURL:compiled error:NULL]; return nil; }
+    NSURL *destination=[directory URLByAppendingPathComponent:[NSUUID.UUID.UUIDString stringByAppendingPathExtension:@"mlmodelc"] isDirectory:YES];
+    if (![NSFileManager.defaultManager moveItemAtURL:compiled toURL:destination error:error]) {
+        [NSFileManager.defaultManager removeItemAtURL:compiled error:NULL];
+        [NSFileManager.defaultManager removeItemAtURL:destination error:NULL];
+        return nil;
+    }
+    VNCoreMLModel *model=StudioLoadCoreML(destination,error);
+    if (!model || !StudioValidateDetector(model,error)) {
+        [NSFileManager.defaultManager removeItemAtURL:destination error:NULL];
+        return nil;
+    }
+    if (loaded) *loaded=model;
+    return destination;
+}
+
+static BOOL StudioHumanClass(VNRecognizedObjectObservation *observation) {
+    NSString *label=[observation.labels.firstObject.identifier.lowercaseString stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    return [@[@"person",@"human",@"humanoid",@"people",@"mannequin"] containsObject:label ?: @""];
 }
 
 // A dataset archive is stored as-is and is never extracted or executed.
@@ -100,7 +240,7 @@ static CGImageRef StudioReadImage(NSURL *url, NSError **error) CF_RETURNS_RETAIN
     return image;
 }
 
-static UIImage *StudioRenderResult(UIImage *image, NSArray<VNHumanObservation *> *observations) {
+static UIImage *StudioRenderResult(UIImage *image, NSArray<VNDetectedObjectObservation *> *observations) {
     if (!image || image.size.width<=0 || image.size.height<=0) return image;
     UIGraphicsImageRendererFormat *format=[UIGraphicsImageRendererFormat defaultFormat];
     format.scale=1;
@@ -112,7 +252,7 @@ static UIImage *StudioRenderResult(UIImage *image, NSArray<VNHumanObservation *>
         CGContextSetStrokeColorWithColor(cg,[UIColor colorWithRed:.25 green:1 blue:.55 alpha:1].CGColor);
         CGContextSetLineWidth(cg,MAX(2.0,MIN(image.size.width,image.size.height)*0.004));
         CGRect bounds=CGRectMake(0,0,image.size.width,image.size.height);
-        for (VNHumanObservation *observation in observations) {
+        for (VNDetectedObjectObservation *observation in observations) {
             CGRect n=observation.boundingBox;
             if (!isfinite(n.origin.x) || !isfinite(n.origin.y) || !isfinite(n.size.width) || !isfinite(n.size.height)) continue;
             // Vision uses a normalized, lower-left origin; UIKit uses top-left.
@@ -132,8 +272,9 @@ static UIImage *StudioRenderResult(UIImage *image, NSArray<VNHumanObservation *>
     StudioPickerPurpose _pickerPurpose;
     UILabel *_resultLabel;
     UIImageView *_preview;
-    UILabel *_datasetLabel;
-    UIButton *_imageButton, *_importButton, *_exportButton, *_deleteButton;
+    UILabel *_datasetLabel, *_modelLabel;
+    UIButton *_imageButton, *_importButton, *_exportButton, *_deleteButton, *_importModelButton, *_getModelButton, *_deleteModelButton;
+    VNCoreMLModel *_customModel;
     UIActivityIndicatorView *_spinner;
     BOOL _busy;
 }
@@ -187,7 +328,16 @@ static UIImage *StudioRenderResult(UIImage *image, NSArray<VNHumanObservation *>
     ]];
 
     [stack addArrangedSubview:[self label:@"Reconnaissance visuelle" style:UIFontTextStyleTitle2]];
-    [stack addArrangedSubview:[self label:@"Modèle généraliste Apple Vision, local. Analyse une image choisie dans Fichiers ; les personnages stylisés peuvent ne pas être reconnus." style:UIFontTextStyleFootnote]];
+    [stack addArrangedSubview:[self label:@"Analyse d’une image choisie dans Fichiers, hors session. Détecteur généraliste par défaut ou modèle Core ML importé." style:UIFontTextStyleFootnote]];
+    _modelLabel=[self label:@"" style:UIFontTextStyleSubheadline];
+    [stack addArrangedSubview:_modelLabel];
+    _getModelButton=[self button:@"Télécharger YOLOv3 Tiny FP16 (17,7 Mo)" action:@selector(openModelDownload) primary:NO];
+    [stack addArrangedSubview:_getModelButton];
+    _importModelButton=[self button:@"Importer / remplacer le modèle Core ML" action:@selector(pickModel) primary:YES];
+    [stack addArrangedSubview:_importModelButton];
+    _deleteModelButton=[self button:@"Revenir à Apple Vision" action:@selector(confirmDeleteModel) primary:NO];
+    [stack addArrangedSubview:_deleteModelButton];
+    [stack addArrangedSubview:[self label:@"Fichier .mlmodel ou .mlpackage compatible Vision (150 Mio maximum). Pour les modèles personnalisés, utiliser une classe person, human ou humanoid. Aucun apprentissage à partir du ZIP sur l’iPhone." style:UIFontTextStyleFootnote]];
     _imageButton=[self button:@"Choisir une image" action:@selector(pickImage) primary:YES];
     [stack addArrangedSubview:_imageButton];
     _spinner=[[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleMedium];
@@ -221,6 +371,7 @@ static UIImage *StudioRenderResult(UIImage *image, NSArray<VNHumanObservation *>
     [stack addArrangedSubview:_exportButton];
     [stack addArrangedSubview:_deleteButton];
     [self refreshDataset];
+    [self refreshModel];
 }
 
 - (void)closeStudio {
@@ -233,8 +384,45 @@ static UIImage *StudioRenderResult(UIImage *image, NSArray<VNHumanObservation *>
     self.navigationItem.rightBarButtonItem.enabled=!busy;
     _imageButton.enabled=!busy;
     _importButton.enabled=!busy;
+    _importModelButton.enabled=!busy;
+    _getModelButton.enabled=!busy;
+    [self refreshModel];
     if (busy) [_spinner startAnimating]; else [_spinner stopAnimating];
     [self refreshDataset];
+}
+
+- (void)refreshModel {
+    NSURL *url=StudioCurrentModel();
+    _deleteModelButton.enabled=(!_busy && url!=nil);
+    NSString *name=[NSUserDefaults.standardUserDefaults stringForKey:StudioModelNameKey];
+    _modelLabel.text=url?[NSString stringWithFormat:@"Modèle actif : %@ • Core ML local",name ?: @"Modèle importé"]:@"Modèle actif : Apple Vision (généraliste)";
+}
+
+- (void)openModelDownload {
+    if (_busy) return;
+    NSURL *url=[NSURL URLWithString:@"https://ml-assets.apple.com/coreml/models/Image/ObjectDetection/YOLOv3Tiny/YOLOv3TinyFP16.mlmodel"];
+    [UIApplication.sharedApplication openURL:url options:@{} completionHandler:nil];
+}
+
+- (void)pickModel { [self openPicker:StudioPickModel]; }
+
+- (void)confirmDeleteModel {
+    if (_busy || !StudioCurrentModel()) return;
+    UIAlertController *alert=[UIAlertController alertControllerWithTitle:@"Revenir à Apple Vision ?" message:@"La copie compilée du modèle sera supprimée de Moonlight. Le fichier d’origine restera dans Fichiers." preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Annuler" style:UIAlertActionStyleCancel handler:nil]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Supprimer le modèle" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action) {
+        NSURL *url=StudioCurrentModel();
+        self->_customModel=nil;
+        NSError *error=nil;
+        if (url && ![NSFileManager.defaultManager removeItemAtURL:url error:&error]) { [self showError:error]; return; }
+        [NSUserDefaults.standardUserDefaults removeObjectForKey:StudioModelFileKey];
+        [NSUserDefaults.standardUserDefaults removeObjectForKey:StudioModelNameKey];
+        self->_preview.image=nil;
+        self->_preview.hidden=YES;
+        self->_resultLabel.text=@"Aucune image analysée avec Apple Vision.";
+        [self refreshModel];
+    }]];
+    [self presentViewController:alert animated:YES completion:nil];
 }
 
 - (void)refreshDataset {
@@ -267,6 +455,18 @@ static UIImage *StudioRenderResult(UIImage *image, NSArray<VNHumanObservation *>
         NSURL *url=StudioCurrentDataset();
         if (!url) return;
         picker=[[UIDocumentPickerViewController alloc] initForExportingURLs:@[url] asCopy:YES];
+    } else if (purpose==StudioPickModel) {
+        NSMutableArray<UTType *> *types=[NSMutableArray array];
+        for (NSString *ext in @[@"mlmodel",@"mlpackage"]) {
+            UTType *type=[UTType typeWithFilenameExtension:ext];
+            if (type) [types addObject:type];
+        }
+        // Some providers do not register the Core ML types. Also allow data or
+        // packages, then enforce the extension and size before compilation.
+        [types addObject:UTTypeData];
+        UTType *package=[UTType typeWithIdentifier:@"com.apple.package"];
+        if (package) [types addObject:package];
+        picker=[[UIDocumentPickerViewController alloc] initForOpeningContentTypes:types asCopy:YES];
     } else {
         UTType *type=purpose==StudioPickImage?UTTypeImage:[UTType typeWithIdentifier:@"public.zip-archive"];
         if (!type) { [self showError:StudioError(@"Type de fichier indisponible sur cet appareil.")]; return; }
@@ -301,6 +501,7 @@ static UIImage *StudioRenderResult(UIImage *image, NSArray<VNHumanObservation *>
     if (!url || _busy || _pickerPurpose==StudioExportDataset) return;
     StudioPickerPurpose purpose=_pickerPurpose;
     [self setBusy:YES];
+    if (purpose==StudioPickModel) _modelLabel.text=@"Compilation et vérification du modèle…";
     if (purpose==StudioPickImage) {
         _preview.image=nil;
         _preview.hidden=YES;
@@ -312,6 +513,29 @@ static UIImage *StudioRenderResult(UIImage *image, NSArray<VNHumanObservation *>
     dispatch_async(_workQueue,^{
         @autoreleasepool {
             NSError *error=nil;
+            if (purpose==StudioPickModel) {
+                VNCoreMLModel *loaded=nil;
+                NSURL *newURL=StudioCompileModel(url,&loaded,&error);
+                if (security) [url stopAccessingSecurityScopedResource];
+                dispatch_async(dispatch_get_main_queue(),^{
+                    if (newURL && loaded) {
+                        NSURL *old=StudioCurrentModel();
+                        self->_customModel=loaded;
+                        [NSUserDefaults.standardUserDefaults setObject:newURL.lastPathComponent forKey:StudioModelFileKey];
+                        [NSUserDefaults.standardUserDefaults setObject:url.lastPathComponent forKey:StudioModelNameKey];
+                        if (old && ![old isEqual:newURL]) [NSFileManager.defaultManager removeItemAtURL:old error:NULL];
+                        self->_preview.image=nil;
+                        self->_preview.hidden=YES;
+                        self->_resultLabel.text=@"Modèle chargé. Choisis une image pour le tester.";
+                    }
+                    [self setBusy:NO];
+                    if (!newURL || !loaded) {
+                        self->_modelLabel.text=[self->_modelLabel.text stringByAppendingFormat:@"\nImport impossible : %@",error.localizedDescription ?: @"Erreur inconnue."];
+                        [self showError:error];
+                    }
+                });
+                return;
+            }
             if (purpose==StudioPickDataset) {
                 NSURL *newURL=StudioCopyZIP(url,&error);
                 if (security) [url stopAccessingSecurityScopedResource];
@@ -334,17 +558,43 @@ static UIImage *StudioRenderResult(UIImage *image, NSArray<VNHumanObservation *>
             CGImageRef pixels=StudioReadImage(url,&error);
             if (security) [url stopAccessingSecurityScopedResource];
             UIImage *image=nil;
-            NSArray<VNHumanObservation *> *observations=@[];
+            NSArray<VNDetectedObjectObservation *> *observations=@[];
+            BOOL custom=StudioCurrentModel()!=nil;
+            NSString *modelName=custom?([NSUserDefaults.standardUserDefaults stringForKey:StudioModelNameKey] ?: @"Core ML"):@"Apple Vision";
             double ms=0;
             if (pixels) {
                 image=[UIImage imageWithCGImage:pixels];
-                VNDetectHumanRectanglesRequest *request=[[VNDetectHumanRectanglesRequest alloc] init];
-                request.upperBodyOnly=YES;
                 VNImageRequestHandler *handler=[[VNImageRequestHandler alloc] initWithCGImage:pixels options:@{}];
-                NSTimeInterval start=NSProcessInfo.processInfo.systemUptime;
-                if ([handler performRequests:@[request] error:&error]) observations=request.results ?: @[];
-                else if (!error) error=StudioError(@"Le modèle Vision n’a pas pu analyser l’image.");
-                ms=(NSProcessInfo.processInfo.systemUptime-start)*1000.0;
+                if (custom) {
+                    VNCoreMLModel *model=self->_customModel;
+                    if (!model) model=StudioLoadCoreML(StudioCurrentModel(),&error);
+                    if (model) {
+                        // Only manually imported, still images are processed here.
+                        self->_customModel=model;
+                        VNCoreMLRequest *request=StudioObjectRequest(model);
+                        NSTimeInterval start=NSProcessInfo.processInfo.systemUptime;
+                        BOOL ok=[handler performRequests:@[request] error:&error];
+                        ms=(NSProcessInfo.processInfo.systemUptime-start)*1000.0;
+                        if (ok) {
+                            NSMutableArray<VNDetectedObjectObservation *> *humans=[NSMutableArray array];
+                            for (id result in request.results) {
+                                if (![result isKindOfClass:VNRecognizedObjectObservation.class]) {
+                                    error=StudioError(@"Ce modèle ne produit pas de résultats d’objets Vision compatibles.");
+                                    break;
+                                }
+                                if (StudioHumanClass(result)) [humans addObject:result];
+                            }
+                            if (!error) observations=humans;
+                        } else if (!error) error=StudioError(@"Échec de l’analyse Core ML.");
+                    } else if (!error) error=StudioError(@"Impossible de charger le modèle importé.");
+                } else {
+                    VNDetectHumanRectanglesRequest *request=[[VNDetectHumanRectanglesRequest alloc] init];
+                    request.upperBodyOnly=YES;
+                    NSTimeInterval start=NSProcessInfo.processInfo.systemUptime;
+                    if ([handler performRequests:@[request] error:&error]) observations=request.results ?: @[];
+                    else if (!error) error=StudioError(@"Le modèle Vision n’a pas pu analyser l’image.");
+                    ms=(NSProcessInfo.processInfo.systemUptime-start)*1000.0;
+                }
                 CGImageRelease(pixels);
             }
             dispatch_async(dispatch_get_main_queue(),^{
@@ -356,8 +606,7 @@ static UIImage *StudioRenderResult(UIImage *image, NSArray<VNHumanObservation *>
                 }
                 self->_preview.image=StudioRenderResult(image,observations);
                 self->_preview.hidden=NO;
-                self->_resultLabel.text=[NSString stringWithFormat:@"%lu forme(s) reconnue(s) par Vision • %.1f ms\nCe résultat n’est pas une validation des personnages de ton jeu.",
-                                         (unsigned long)observations.count,ms];
+                self->_resultLabel.text=[NSString stringWithFormat:@"%@ • %lu forme(s) reconnue(s) • %.1f ms\nRésultat sur cette image seulement ; les personnages stylisés peuvent ne pas être reconnus.",modelName,(unsigned long)observations.count,ms];
             });
         }
     });
