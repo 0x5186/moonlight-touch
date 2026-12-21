@@ -1,0 +1,6 @@
+# PyTorch CPU 2.7.0 / torchvision 0.22.0 are installed separately by train_wsl.sh.
+# Core ML export supports x86-64 Linux, not native Windows.
+ultralytics>=8.3,<9
+coremltools>=9,<10
+numpy>=1.24,<=2.3.5
+Pillow>=10,<14

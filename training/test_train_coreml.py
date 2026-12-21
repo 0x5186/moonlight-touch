@@ -1,0 +1,102 @@
+import io
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+import zipfile
+
+from PIL import Image
+from train_coreml import coco_box_to_yolo, prepare_dataset, export_detector
+
+
+def make_zip(path, *, category='humanoid', bad_box=False, duplicate=False, aug_overlap=False, traversal=False):
+    with zipfile.ZipFile(path, 'w') as archive:
+        for index, split in enumerate(('train', 'valid', 'test')):
+            # Include a real positive and a distinct empty-label image per split.
+            files = [f'{split}_positive.jpg', f'{split}_background.jpg']
+            if aug_overlap:
+                files[0] = f'original_jpg.rf.{split}.jpg'
+            images = []
+            for i, filename in enumerate(files):
+                shade = (30 if duplicate and i == 0 else 20+index*50+i*15)
+                buf = io.BytesIO()
+                Image.new('RGB',(100,80),(shade,shade,shade)).save(buf, format='JPEG')
+                archive.writestr(f'{split}/{filename}', buf.getvalue())
+                images.append({'id': i+1, 'file_name': filename, 'width': 100, 'height': 80})
+            annotations = [{'id':1, 'image_id':1, 'category_id':1, 'bbox':[10,20,30,40] if not bad_box else [90,20,30,40], 'iscrowd':0}]
+            archive.writestr(f'{split}/_annotations.coco.json', json.dumps({'images':images, 'annotations':annotations, 'categories':[{'id':0,'name':category},{'id':1,'name':category}]}))
+        if traversal:
+            archive.writestr('../escape.txt','must not extract')
+
+
+class PrepareTests(unittest.TestCase):
+    def test_normalization(self):
+        self.assertEqual(coco_box_to_yolo([10,20,30,40],100,80),(0.25,0.5,0.3,0.5))
+    def test_happy_path_and_negatives(self):
+        with tempfile.TemporaryDirectory() as root:
+            root=Path(root); z=root/'images.zip'; make_zip(z)
+            yaml, report=prepare_dataset(z,root/'converted')
+            self.assertEqual(json.loads(yaml.read_text())['names'],['humanoid'])
+            self.assertEqual(report['splits']['train'],{'images':2,'boxes':1,'negative_images':1})
+            self.assertEqual((root/'converted/labels/train/000000.txt').read_text(),'0 0.250000000 0.500000000 0.300000000 0.500000000\n')
+            self.assertEqual((root/'converted/labels/train/000001.txt').read_text(),'')
+            self.assertTrue((root/'converted/images/val/000000.jpg').is_file())
+    def test_reject_other_class(self):
+        with tempfile.TemporaryDirectory() as root:
+            root=Path(root); z=root/'images.zip'; make_zip(z,category='enemies')
+            with self.assertRaisesRegex(ValueError,'Classe.*absente'):
+                prepare_dataset(z,root/'converted')
+    def test_reject_bad_box(self):
+        with tempfile.TemporaryDirectory() as root:
+            root=Path(root); z=root/'images.zip'; make_zip(z,bad_box=True)
+            with self.assertRaisesRegex(ValueError,'hors image'):
+                prepare_dataset(z,root/'converted')
+    def test_reject_train_test_image_duplication(self):
+        with tempfile.TemporaryDirectory() as root:
+            root=Path(root); z=root/'images.zip'; make_zip(z,duplicate=True)
+            with self.assertRaisesRegex(ValueError,'identique'):
+                prepare_dataset(z,root/'converted')
+    def test_reject_augmentation_leakage(self):
+        with tempfile.TemporaryDirectory() as root:
+            root=Path(root); z=root/'images.zip'; make_zip(z,aug_overlap=True)
+            with self.assertRaisesRegex(ValueError,'Variantes'):
+                prepare_dataset(z,root/'converted')
+    def test_reject_traversal(self):
+        with tempfile.TemporaryDirectory() as root:
+            root=Path(root); z=root/'images.zip'; make_zip(z,traversal=True)
+            with self.assertRaisesRegex(ValueError,'non autorisé'):
+                prepare_dataset(z,root/'converted')
+            self.assertFalse((root/'escape.txt').exists())
+
+class ExportOrchestrationTests(unittest.TestCase):
+    def test_export_packages_verified_model_only(self):
+        with tempfile.TemporaryDirectory() as root:
+            root=Path(root); checkpoint=root/'best.pt'; checkpoint.write_bytes(b'fake checkpoint')
+            exported=root/'best.mlpackage'; exported.mkdir(); (exported/'Manifest.json').write_text('{}')
+            output=root/'output'; output.mkdir()
+            class FakeYOLO:
+                def __init__(self, path):
+                    self.names={0:'humanoid'}
+                def export(self, **kwargs):
+                    self.assert_args=kwargs
+                    if kwargs.get('nms') is not True: raise AssertionError('NMS must be embedded')
+                    return str(exported)
+            with patch('train_coreml.local_ultralytics', return_value=FakeYOLO), patch('train_coreml.verify_coreml', return_value={'nms':True}) as check:
+                export_detector(checkpoint, output,416)
+                check.assert_called_once_with(exported)
+            self.assertTrue((output/'Humanoid.mlpackage/Manifest.json').is_file())
+            with zipfile.ZipFile(output/'Humanoid-model.zip') as archive:
+                self.assertIn('Humanoid.mlpackage/Manifest.json',archive.namelist())
+                self.assertFalse(any('best.pt' in n for n in archive.namelist()))
+    def test_export_rejects_nonhumanoid_checkpoint(self):
+        with tempfile.TemporaryDirectory() as root:
+            root=Path(root); checkpoint=root/'best.pt'; checkpoint.write_bytes(b'fake checkpoint')
+            class FakeYOLO:
+                def __init__(self, path): self.names={0:'other'}
+            with patch('train_coreml.local_ultralytics', return_value=FakeYOLO):
+                with self.assertRaisesRegex(ValueError,'classe humanoid'):
+                    export_detector(checkpoint,root,416)
+            self.assertFalse((root/'Humanoid.mlpackage').exists())
+
+if __name__ == '__main__': unittest.main()

@@ -1,6 +1,8 @@
 # Neural — expérience de reconnaissance hors partie
 
-Ce dossier contient une expérience CPU reproductible de classification de **crops déjà annotés**. Il ne contient pas de détecteur d'objets, de modèle exporté vers iOS, de commande de manette ou de traitement de flux Moonlight. Il ne peut pas localiser un personnage dans une image entière. Son objet est de comparer des zones annotées à des zones de décor dans des données autorisées, et de quantifier la différence de performance sur des scènes distinctes.
+**Nouveau :** [entraînement YOLO11n et export Core ML sur Windows (WSL)](README-CoreML.md).
+
+Ce document décrit l’ancienne expérience CPU reproductible de classification de **crops déjà annotés**. Il ne contient pas de détecteur d'objets, de modèle exporté vers iOS, de commande de manette ou de traitement de flux Moonlight. Il ne peut pas localiser un personnage dans une image entière. Son objet est de comparer des zones annotées à des zones de décor dans des données autorisées, et de quantifier la différence de performance sur des scènes distinctes.
 
 ## Windows (PowerShell)
 
