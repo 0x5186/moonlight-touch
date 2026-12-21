@@ -1,4 +1,7 @@
 #import "MoonlightNeuralCoach.h"
+#import "NeuralCadence.h"
+#import <UIKit/UIKit.h>
+#import <CoreGraphics/CoreGraphics.h>
 #import <ReplayKit/ReplayKit.h>
 #import <Vision/Vision.h>
 #import <CoreVideo/CoreVideo.h>
@@ -12,8 +15,32 @@ typedef NS_ENUM(NSUInteger, NeuralCaptureState) {
     NeuralIdle, NeuralStarting, NeuralRunning, NeuralStopping
 };
 
-// Downsample only luminance, without holding onto full-resolution images.
-static BOOL NeuralReadGrid(CVPixelBufferRef buffer, uint8_t grid[NeuralGridCount]) {
+// Preview is optional, grayscale and at most 320 pixels on its longest side.
+static UIImage *NeuralMakePreview(const uint8_t *base, size_t width, size_t height, size_t stride, BOOL bgra) {
+    size_t maxSide = MAX(width,height);
+    size_t w = MAX((size_t)1, width*MIN((size_t)320,maxSide)/maxSide);
+    size_t h = MAX((size_t)1, height*MIN((size_t)320,maxSide)/maxSide);
+    NSMutableData *data = [NSMutableData dataWithLength:w*h];
+    uint8_t *destination = data.mutableBytes;
+    for (size_t y=0; y<h; y++) {
+        const uint8_t *row=base+((2*y+1)*height/(2*h))*stride;
+        for (size_t x=0; x<w; x++) {
+            const uint8_t *p=row+((2*x+1)*width/(2*w))*(bgra?4:1);
+            destination[y*w+x]=bgra?(uint8_t)((29*p[0]+150*p[1]+77*p[2])>>8):p[0];
+        }
+    }
+    CGDataProviderRef provider=CGDataProviderCreateWithCFData((__bridge CFDataRef)data);
+    CGColorSpaceRef space=CGColorSpaceCreateDeviceGray();
+    CGImageRef image=(space && provider)?CGImageCreate(w,h,8,8,w,space,kCGImageAlphaNone,provider,NULL,false,kCGRenderingIntentDefault):NULL;
+    UIImage *preview=image?[UIImage imageWithCGImage:image]:nil;
+    if (image) CGImageRelease(image);
+    if (provider) CGDataProviderRelease(provider);
+    if (space) CGColorSpaceRelease(space);
+    return preview;
+}
+
+// Downsample luminance without holding onto full-resolution images.
+static BOOL NeuralReadGrid(CVPixelBufferRef buffer, uint8_t grid[NeuralGridCount], UIImage **thumbnail) {
     OSType format = CVPixelBufferGetPixelFormatType(buffer);
     BOOL bgra = format == kCVPixelFormatType_32BGRA;
     BOOL nv12 = format == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange ||
@@ -35,6 +62,7 @@ static BOOL NeuralReadGrid(CVPixelBufferRef buffer, uint8_t grid[NeuralGridCount
             }
         }
     }
+    if (valid && thumbnail) *thumbnail = NeuralMakePreview(base,width,height,stride,bgra);
     CVPixelBufferUnlockBaseAddress(buffer, kCVPixelBufferLock_ReadOnly);
     return valid;
 }
@@ -58,7 +86,16 @@ static NSUInteger NeuralEffectiveFPS(NSUInteger target) {
     BOOL _accepting, _paused, _busy, _hasPrevious;
     NSUInteger _generation, _target, _received, _processed, _busyDrops, _unsupported, _ocrCount, _ocrRuns;
     NSUInteger _darkFrames;
-    double _lastAccepted, _lastOCR, _lastReceived, _lastProcessed;
+    NeuralCadence _cadence;
+    NSUInteger _cadenceDrops;
+    BOOL _previewEnabled;
+    NSUInteger _previewEpoch;
+    UIImage *_previewImage;
+    double _lastPreview;
+    VNFeaturePrintObservation *_previousFeature;
+    double _lastFeature, _lastFeatureResult, _featureDistanceSum, _featureDuration;
+    NSUInteger _featureRuns, _featurePairs, _featureErrors;
+    double _lastOCR, _lastReceived, _lastProcessed;
     double _receivedDuration, _processedDuration, _elapsedProcessing, _motionSum;
     NSUInteger _receivedIntervals, _processedIntervals;
     NSUInteger _motionSamples;
@@ -79,11 +116,29 @@ static NSUInteger NeuralEffectiveFPS(NSUInteger target) {
             _paused = paused;
             _hasPrevious = NO;
             // Preserve session totals, but exclude menu time from the cadence.
-            _lastAccepted = _lastReceived = _lastProcessed = 0;
+            _cadence = (NeuralCadence){0};
+            _lastReceived = _lastProcessed = 0;
+            _previousFeature = nil;
+            _lastFeature = _lastFeatureResult = 0;
             // Do not publish an in-flight sample across a pause/resume boundary.
             _generation++;
         }
     }
+}
+
+- (BOOL)isPreviewEnabled {
+    @synchronized (self) { return _previewEnabled; }
+}
+- (void)setPreviewEnabled:(BOOL)enabled {
+    @synchronized (self) {
+        _previewEnabled = enabled;
+        _previewEpoch++;
+        _previewImage = nil;
+        _lastPreview = 0;
+    }
+}
+- (UIImage *)previewImage {
+    @synchronized (self) { return _previewEnabled ? _previewImage : nil; }
 }
 
 - (void)startWithTargetFPS:(NSUInteger)fps {
@@ -91,7 +146,7 @@ static NSUInteger NeuralEffectiveFPS(NSUInteger target) {
     fps = fps >= 60 ? 60 : 30;
     if (_state == NeuralRunning) {
         if (!_wanted) return; // A failed stop must be retried before starting again.
-        @synchronized (self) { _target = fps; _lastAccepted = 0; }
+        @synchronized (self) { _target = fps; _cadence = (NeuralCadence){0}; }
         return;
     }
     if (_state != NeuralIdle) return;
@@ -107,7 +162,15 @@ static NSUInteger NeuralEffectiveFPS(NSUInteger target) {
         _accepting = NO;
         _paused = NO;
         _hasPrevious = NO;
-        _lastAccepted = _lastOCR = _lastReceived = _lastProcessed = 0;
+        _cadence = (NeuralCadence){0};
+        _cadenceDrops = 0;
+        _previewEpoch++;
+        _previewImage = nil;
+        _lastPreview = 0;
+        _previousFeature = nil;
+        _lastFeature = _lastFeatureResult = _featureDistanceSum = _featureDuration = 0;
+        _featureRuns = _featurePairs = _featureErrors = 0;
+        _lastOCR = _lastReceived = _lastProcessed = 0;
         _receivedDuration = _processedDuration = 0;
         _receivedIntervals = _processedIntervals = 0;
         _received = _processed = _busyDrops = _unsupported = _darkFrames = _ocrRuns = _ocrCount = _motionSamples = 0;
@@ -153,6 +216,10 @@ static NSUInteger NeuralEffectiveFPS(NSUInteger target) {
         _accepting = NO;
         _generation++;
         _hasPrevious = NO;
+        _previousFeature = nil;
+        _previewEnabled = NO;
+        _previewEpoch++;
+        _previewImage = nil;
     }
     if (_state != NeuralRunning) return; // A pending start will stop on completion.
     _state = NeuralStopping;
@@ -168,25 +235,40 @@ static NSUInteger NeuralEffectiveFPS(NSUInteger target) {
     CVPixelBufferRef buffer = CMSampleBufferGetImageBuffer(sample);
     if (!buffer) return;
     double now = CACurrentMediaTime();
-    NSUInteger generation;
-    BOOL doOCR;
+    NSUInteger generation, previewEpoch;
+    BOOL doOCR, doPreview, doFeature;
+    VNFeaturePrintObservation *previousFeature = nil;
     @synchronized (self) {
         if (!_accepting || _paused) return;
         NSUInteger effective = NeuralEffectiveFPS(_target);
-        if (!effective) return;
+        if (!effective) {
+            _cadence = (NeuralCadence){0};
+            _previousFeature = nil;
+            _hasPrevious = NO;
+            return;
+        }
         if (_lastReceived && now - _lastReceived <= 1.0) {
             _receivedDuration += now - _lastReceived;
             _receivedIntervals++;
         }
         _received++;
         _lastReceived = now;
-        // A small tolerance avoids losing every second frame due to capture-clock jitter.
-        if (_lastAccepted && now - _lastAccepted < 1.0/effective - 0.001) return;
+        if (!NeuralCadenceAccept(&_cadence,now,(unsigned int)effective)) { _cadenceDrops++; return; }
         if (_busy) { _busyDrops++; return; }
         _busy = YES;
-        _lastAccepted = now;
         generation = _generation;
-        doOCR = now - _lastOCR >= 1.0;
+        doPreview = _previewEnabled && now - _lastPreview >= 1.0;
+        previewEpoch = _previewEpoch;
+        if (doPreview) _lastPreview = now;
+        // The pretrained visual descriptor is intentionally sampled at 2 Hz
+        // (1 Hz in the reduced-power mode), independent of the fast pixel analysis.
+        doFeature = now - _lastFeature >= (effective <= 15 ? 1.0 : 0.5);
+        if (doFeature) {
+            _lastFeature = now;
+            if (now - _lastFeatureResult <= 2.0) previousFeature = _previousFeature;
+        }
+        // Avoid scheduling both Vision requests on the same captured frame.
+        doOCR = !doFeature && now - _lastOCR >= 1.0;
         if (doOCR) _lastOCR = now;
         CVPixelBufferRetain(buffer);
     }
@@ -194,7 +276,25 @@ static NSUInteger NeuralEffectiveFPS(NSUInteger target) {
         @autoreleasepool {
             double begin = CACurrentMediaTime();
             uint8_t grid[NeuralGridCount];
-            BOOL valid = NeuralReadGrid(buffer, grid);
+            UIImage *thumbnail = nil;
+            BOOL valid = doPreview ? NeuralReadGrid(buffer, grid, &thumbnail) : NeuralReadGrid(buffer, grid, NULL);
+            VNFeaturePrintObservation *feature = nil;
+            float distance = 0;
+            BOOL compared = NO;
+            double featureTime = 0;
+            if (valid && doFeature) {
+                double started = CACurrentMediaTime();
+                VNGenerateImageFeaturePrintRequest *request = [[VNGenerateImageFeaturePrintRequest alloc] init];
+                VNImageRequestHandler *handler = [[VNImageRequestHandler alloc] initWithCVPixelBuffer:buffer options:@{}];
+                if ([handler performRequests:@[request] error:NULL]) {
+                    id observation = request.results.firstObject;
+                    if ([observation isKindOfClass:VNFeaturePrintObservation.class]) feature = observation;
+                }
+                if (feature && previousFeature) {
+                    compared = [feature computeDistance:&distance toFeaturePrintObservation:previousFeature error:NULL] && isfinite(distance);
+                }
+                featureTime = CACurrentMediaTime() - started;
+            }
             NSUInteger textBlocks = 0;
             BOOL ocrOK = NO;
             if (valid && doOCR) {
@@ -234,6 +334,21 @@ static NSUInteger NeuralEffectiveFPS(NSUInteger target) {
                         memcpy(self->_previous, grid, sizeof(grid));
                         self->_hasPrevious = YES;
                         if (ocrOK) { self->_ocrCount = textBlocks; self->_ocrRuns++; }
+                        if (doPreview && thumbnail && self->_previewEnabled && previewEpoch == self->_previewEpoch) {
+                            self->_previewImage = thumbnail;
+                        }
+                        if (doFeature) {
+                            self->_featureDuration += featureTime;
+                            if (feature) {
+                                self->_featureRuns++;
+                                self->_previousFeature = feature;
+                                self->_lastFeatureResult = now;
+                                if (compared) {
+                                    self->_featurePairs++;
+                                    self->_featureDistanceSum += distance;
+                                }
+                            } else self->_featureErrors++;
+                        }
                     } else self->_unsupported++;
                 }
                 self->_busy = NO;
@@ -255,16 +370,23 @@ static NSUInteger NeuralEffectiveFPS(NSUInteger target) {
             @"%@ • cible %lu i/s • plafond actuel %lu i/s", status, (unsigned long)_target, (unsigned long)effective];
         if (_error) [report appendFormat:@"\nCapture : %@", _error];
         if (_received > 1) {
-            [report appendFormat:@"\nCapture %.1f i/s • analysées %.1f i/s\nTraitement moyen %.1f ms • %lu images analysées\nRejets (analyse occupée) : %lu • formats non gérés : %lu",
-                receivedFPS, processedFPS, latency, (unsigned long)_processed, (unsigned long)_busyDrops, (unsigned long)_unsupported];
+            [report appendFormat:@"\nCapture %.1f i/s • analysées %.1f i/s\nTraitement moyen %.1f ms • %lu images analysées\nImages écartées : cadence %lu • analyse occupée %lu • formats non gérés %lu",
+                receivedFPS, processedFPS, latency, (unsigned long)_processed, (unsigned long)_cadenceDrops, (unsigned long)_busyDrops, (unsigned long)_unsupported];
             if (_motionSamples) [report appendFormat:@"\nVariation visuelle moyenne : %.2f %% (ni précision ni visée)", _motionSum/_motionSamples];
-            if (_ocrRuns) [report appendFormat:@"\nVision : %lu blocs de texte (dernière analyse)", (unsigned long)_ocrCount];
+            if (_ocrRuns) [report appendFormat:@"\nVision OCR : %lu blocs de texte (dernière analyse)", (unsigned long)_ocrCount];
+            if (_featureRuns || _featureErrors) {
+                [report appendFormat:@"\nIA Vision — empreintes : %lu • erreurs : %lu\nTemps moyen du modèle : %.1f ms",
+                    (unsigned long)_featureRuns,(unsigned long)_featureErrors,
+                    1000.0*_featureDuration/(_featureRuns+_featureErrors)];
+                if (_featurePairs) [report appendFormat:@"\nDistance visuelle IA moyenne : %.4f • %lu comparaisons (pas un score de visée)",_featureDistanceSum/_featurePairs,(unsigned long)_featurePairs];
+            } else [report appendString:@"\nIA Vision : en attente d’images."];
+            if (_featureRuns > 0) [report appendString:@"\nConseil entraînement : compare des sessions du même exercice et du même décor ; les changements de scène ne mesurent pas la précision."];
             if (_processed > 0 && _darkFrames > _processed * 0.9) [report appendString:@"\nImage souvent sombre : vérifier que le flux vidéo est bien capturé."];
             if (_processedIntervals > 1 && processedFPS < effective * 0.7 && effective > 0) [report appendString:@"\nConseil : essayer le mode 30 i/s si le flux perd en fluidité."];
         } else [report appendString:@"\nJoue quelques secondes, puis rouvre ce menu pour obtenir les mesures."];
         if (!effective) [report appendString:@"\nAnalyse suspendue : température critique."];
         else if (effective < _target) [report appendString:@"\nCadence réduite : température ou économie d’énergie."];
-        [report appendString:@"\nAnalyse locale uniquement. Aucun score de visée ni commande automatique."];
+        [report appendString:@"\nIA locale pré-entraînée (similarité visuelle). Aucun score de visée ni commande automatique."];
         return report;
     }
 }

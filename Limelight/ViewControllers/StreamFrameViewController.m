@@ -331,12 +331,16 @@ typedef NS_ENUM(NSInteger, TouchMenuPage) {
                  [self group:@"Session" rows:@[[self item:@"disconnect" title:@"Déconnexion" detail:@"Arrêter le streaming." kind:@"danger"]]]];
     }
     if (self.page==TouchMenuNeural) {
+        BOOL preview=[self.neuralCoach isPreviewEnabled];
         return @[
             [self group:@"Analyse locale" rows:@[
                 [self item:@"neural30" title:@"Démarrer / passer à 30 i/s" detail:@"Mode recommandé. Capture de l’écran de Moonlight après autorisation iOS." kind:@"link"],
                 [self item:@"neural60" title:@"Démarrer / passer à 60 i/s" detail:@"Mode performance expérimental. Cadence réelle variable." kind:@"link"],
                 [self item:@"neuralStop" title:@"Arrêter l’analyse" detail:@"Libère la capture. Aucun enregistrement ni envoi de vidéo." kind:@"danger"]]],
-            [self group:@"Diagnostic" rows:@[[self item:@"neuralReport" title:@"Mesures de la session" detail:[self.neuralCoach report] kind:@"info"]]]
+            [self group:@"Diagnostic" rows:@[[self item:@"neuralReport" title:@"Mesures de la session · V0.2" detail:[self.neuralCoach report] kind:@"info"]]],
+            [self group:@"Aperçu local" rows:@[
+                [self item:@"neuralPreviewToggle" title:preview?@"Désactiver l’aperçu":@"Activer l’aperçu" detail:@"Une miniature en niveaux de gris en mémoire, sans sauvegarde. Désactivée par défaut." kind:@"link"],
+                [self item:@"neuralPreviewImage" title:@"Dernière image analysée" detail:preview?@"Après activation, reprends le jeu quelques secondes puis reviens ici. L’image est figée pendant le menu.":@"Active l’aperçu pour vérifier le contenu effectivement capturé." kind:@"info"]]]
         ];
     }
     if (self.page==TouchMenuProfiles) {
@@ -651,6 +655,18 @@ typedef NS_ENUM(NSInteger, TouchMenuPage) {
         [segments.heightAnchor constraintGreaterThanOrEqualToConstant:40].active=YES;
     }
     if ([row[@"detail"] length]) [stack addArrangedSubview:[self label:row[@"detail"] secondary:YES]];
+    if ([key isEqualToString:@"neuralPreviewImage"]) {
+        UIImage *snapshot=[self.neuralCoach previewImage];
+        if (snapshot) {
+            UIImageView *previewView=[[UIImageView alloc] initWithImage:snapshot];
+            previewView.contentMode=UIViewContentModeScaleAspectFit;
+            previewView.backgroundColor=UIColor.blackColor;
+            previewView.accessibilityLabel=@"Miniature locale de l’image analysée";
+            previewView.isAccessibilityElement=YES;
+            [stack addArrangedSubview:previewView];
+            [previewView.heightAnchor constraintEqualToConstant:150].active=YES;
+        }
+    }
     stack.translatesAutoresizingMaskIntoConstraints=NO; [cell.contentView addSubview:stack];
     UILayoutGuide *m=cell.contentView.layoutMarginsGuide;
     [NSLayoutConstraint activateConstraints:@[
@@ -688,6 +704,10 @@ typedef NS_ENUM(NSInteger, TouchMenuPage) {
     else if ([key isEqualToString:@"buttons"]) [self openPage:TouchMenuButtons];
     else if ([key isEqualToString:@"profiles"]) [self openPage:TouchMenuProfiles];
     else if ([key isEqualToString:@"neural"]) [self openPage:TouchMenuNeural];
+    else if ([key isEqualToString:@"neuralPreviewToggle"]) {
+        [self.neuralCoach setPreviewEnabled:![self.neuralCoach isPreviewEnabled]];
+        [self reloadPage];
+    }
     else if ([key isEqualToString:@"neural30"] || [key isEqualToString:@"neural60"] || [key isEqualToString:@"neuralStop"]) { if (self.finish) self.finish(key); }
     else if ([key hasPrefix:@"profile:"]) [self openProfile:[key substringFromIndex:8]];
     else if ([key isEqualToString:@"newProfile"]) [self editProfileName:nil];
