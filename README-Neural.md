@@ -1,6 +1,14 @@
-# Moonlight Neural — prototype 0.2 (iOS)
+# Moonlight Neural — prototype 0.3 (iOS)
 
 This experimental, opt-in, read-only module measures the local video presentation pipeline for a coaching feature in a user's own training game. It does not send game inputs, track targets, or change aim. Existing Moonlight streaming, HUD, controller profiles and Sunshine compatibility are unchanged.
+
+## New in 0.3: offline Neural Studio
+
+On the Moonlight home screen (before opening a stream), tap **Neural**. Choose a still image in the iOS Files picker. Apple's pretrained general human-rectangle detector (upper-body configuration) runs locally and shows its output on that manually selected image. This is a general human model, not trained on the user's game, and may miss stylized characters. It is not connected to the video stream, targeting, game inputs, or gameplay overlays.
+
+Use **Importer / remplacer le ZIP** to store one local dataset archive from Files (maximum 250 MiB). The archive is copied to the app's private Application Support directory, has its ZIP signature checked, and is neither extracted nor treated as model weights. **Exporter le ZIP** copies it back to Files (the exported filename may be an internal archive identifier); **Supprimer le ZIP** removes the app's copy only. Replacing a dataset does not retrain the model. The actual dataset annotations are not validated in the app. No images or archives are transmitted, no model is trained on the phone, and deleting the app removes its private copy. Train a game-specific model separately using authorized data.
+
+Device check: select a still image, try an image with no people, an unsupported/oversized file, import and replace a ZIP, close/reopen Studio, export, and delete. Verify that the normal Moonlight stream and V0.2 diagnostics remain unchanged.
 
 ## New in 0.2
 

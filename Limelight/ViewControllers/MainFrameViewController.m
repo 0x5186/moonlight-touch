@@ -29,6 +29,7 @@
 
 #if !TARGET_OS_TV
 #import "SettingsViewController.h"
+#import "NeuralStudioViewController.h"
 #else
 #import <sys/utsname.h>
 #endif
@@ -927,6 +928,10 @@ static NSMutableSet* hostList;
     // Set the side bar button action. When it's tapped, it'll show the sidebar.
     [_settingsButton setTarget:self.revealViewController];
     [_settingsButton setAction:@selector(revealToggle:)];
+    // The Studio is only accessible from the home screen and has no stream input.
+    UIBarButtonItem *neuralButton=[[UIBarButtonItem alloc] initWithTitle:@"Neural" style:UIBarButtonItemStylePlain target:self action:@selector(openNeuralStudio)];
+    neuralButton.accessibilityLabel=@"Neural Studio";
+    self.navigationItem.leftBarButtonItems=_settingsButton?@[_settingsButton,neuralButton]:@[neuralButton];
     
     // Set the host name button action. When it's tapped, it'll show the host selection view.
     [_upButton setTarget:self];
@@ -1005,6 +1010,17 @@ static NSMutableSet* hostList;
         [self.view addSubview:hostScrollView];
     }
 }
+
+#if !TARGET_OS_TV
+- (void)openNeuralStudio {
+    if (self.presentedViewController || self.navigationController.topViewController!=self ||
+        !self.navigationItem.leftBarButtonItem.enabled || currentPosition!=FrontViewPositionLeft) return;
+    NeuralStudioViewController *studio=[[NeuralStudioViewController alloc] init];
+    UINavigationController *nav=[[UINavigationController alloc] initWithRootViewController:studio];
+    nav.modalPresentationStyle=UIModalPresentationFullScreen;
+    [self presentViewController:nav animated:YES completion:nil];
+}
+#endif
 
 #if TARGET_OS_TV
 -(void)handleCollectionViewLongPress:(UILongPressGestureRecognizer *)gestureRecognizer

@@ -7,6 +7,9 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		A8F0E1020000000000000001 /* NeuralStudioViewController.m in Sources */ = {isa = PBXBuildFile; fileRef = A8F0E1020000000000000003 /* NeuralStudioViewController.m */; };
+		A8F0E1020000000000000006 /* UniformTypeIdentifiers.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = A8F0E1020000000000000004 /* UniformTypeIdentifiers.framework */; };
+		A8F0E1020000000000000007 /* ImageIO.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = A8F0E1020000000000000005 /* ImageIO.framework */; };
 		A8F0E1010000000000000001 /* MoonlightNeuralCoach.m in Sources */ = {isa = PBXBuildFile; fileRef = A8F0E1010000000000000003 /* MoonlightNeuralCoach.m */; };
 		A8F0E1010000000000000006 /* ReplayKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = A8F0E1010000000000000004 /* ReplayKit.framework */; };
 		A8F0E1010000000000000007 /* Vision.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = A8F0E1010000000000000005 /* Vision.framework */; };
@@ -202,6 +205,10 @@
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
+		A8F0E1020000000000000002 /* NeuralStudioViewController.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = NeuralStudioViewController.h; sourceTree = "<group>"; };
+		A8F0E1020000000000000003 /* NeuralStudioViewController.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = NeuralStudioViewController.m; sourceTree = "<group>"; };
+		A8F0E1020000000000000004 /* UniformTypeIdentifiers.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = UniformTypeIdentifiers.framework; path = System/Library/Frameworks/UniformTypeIdentifiers.framework; sourceTree = SDKROOT; };
+		A8F0E1020000000000000005 /* ImageIO.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = ImageIO.framework; path = System/Library/Frameworks/ImageIO.framework; sourceTree = SDKROOT; };
 		A8F0E1010000000000000002 /* MoonlightNeuralCoach.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = MoonlightNeuralCoach.h; sourceTree = "<group>"; };
 		A8F0E1010000000000000003 /* MoonlightNeuralCoach.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = MoonlightNeuralCoach.m; sourceTree = "<group>"; };
 		A8F0E1010000000000000004 /* ReplayKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = ReplayKit.framework; path = System/Library/Frameworks/ReplayKit.framework; sourceTree = SDKROOT; };
@@ -395,6 +402,8 @@
 				98181BED2791281100E43572 /* CoreMotion.framework in Frameworks */,
 				A8F0E1010000000000000006 /* ReplayKit.framework in Frameworks */,
 				A8F0E1010000000000000007 /* Vision.framework in Frameworks */,
+				A8F0E1020000000000000006 /* UniformTypeIdentifiers.framework in Frameworks */,
+				A8F0E1020000000000000007 /* ImageIO.framework in Frameworks */,
 				F74BEF9C2C1A705600224667 /* OpenSSL in Frameworks */,
 				98882A072AF60F7200C5A11C /* libavformat.a in Frameworks */,
 				FB290CF619B2C406004C83CF /* UIKit.framework in Frameworks */,
@@ -471,6 +480,8 @@
 				98181BEC2791281100E43572 /* CoreMotion.framework */,
 				A8F0E1010000000000000004 /* ReplayKit.framework */,
 				A8F0E1010000000000000005 /* Vision.framework */,
+				A8F0E1020000000000000004 /* UniformTypeIdentifiers.framework */,
+				A8F0E1020000000000000005 /* ImageIO.framework */,
 				A10000012F00000100000001 /* SDL3.xcframework */,
 				9865DC3B2132922E0005B9B9 /* GameController.framework */,
 				FB1A67E921324DF300507771 /* libxml2.tbd */,
@@ -621,6 +632,8 @@
 				FB89462719F646E200339C8A /* StreamFrameViewController.m */,
 				A8F0E1010000000000000002 /* MoonlightNeuralCoach.h */,
 				A8F0E1010000000000000003 /* MoonlightNeuralCoach.m */,
+				A8F0E1020000000000000002 /* NeuralStudioViewController.h */,
+				A8F0E1020000000000000003 /* NeuralStudioViewController.m */,
 				FBD3494E19FF2174002D2A60 /* SettingsViewController.h */,
 				FBD3494F19FF2174002D2A60 /* SettingsViewController.m */,
 				FB4A23B61A9D3637004D2EF2 /* LoadingFrameViewController.h */,
@@ -992,6 +1005,7 @@
 				FB1D599A1BBCCD7E00F482CA /* AppCollectionView.m in Sources */,
 				FB89463619F646E200339C8A /* StreamFrameViewController.m in Sources */,
 				A8F0E1010000000000000001 /* MoonlightNeuralCoach.m in Sources */,
+				A8F0E1020000000000000001 /* NeuralStudioViewController.m in Sources */,
 				9827E7A32514366900F25707 /* HapticContext.m in Sources */,
 				9832D1361BBCD5C50036EF48 /* TemporaryApp.m in Sources */,
 				98D585701C0ED0E800F6CC00 /* TemporarySettings.m in Sources */,
