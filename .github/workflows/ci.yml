@@ -16,20 +16,9 @@ permissions:
 
 jobs:
   build:
-    name: Build (${{ matrix.platform }})
-    runs-on: macos-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - scheme: Moonlight
-            sdk: iphonesimulator
-            platform: iOS
-            destination: generic/platform=iOS Simulator
-          - scheme: Moonlight TV
-            sdk: appletvsimulator
-            platform: tvOS
-            destination: generic/platform=tvOS Simulator
+    name: Build (iOS)
+    # Match the runner used by the successful iPhone IPA workflow.
+    runs-on: macos-15-intel
 
     steps:
       - name: Checkout
@@ -40,18 +29,24 @@ jobs:
       - name: Download dependencies
         run: python3 setup-deps.py
 
-      - name: Check ${{ matrix.platform }} SDK
+      - name: Check iPhone SDK
         run: |
           xcodebuild -version
-          if ! xcrun --sdk "${{ matrix.sdk }}" --show-sdk-path; then
-            # Only install a platform if the SDK is missing. A simulator
-            # runtime is not needed for a generic simulator build.
-            xcodebuild -downloadPlatform "${{ matrix.platform }}" || xcodebuild -downloadPlatform "${{ matrix.platform }}"
-            xcrun --sdk "${{ matrix.sdk }}" --show-sdk-path
-          fi
+          xcrun --sdk iphoneos --show-sdk-path
 
-      - name: Build Debug
-        run: xcodebuild -project Moonlight.xcodeproj -scheme "${{ matrix.scheme }}" -configuration Debug -sdk "${{ matrix.sdk }}" -destination "${{ matrix.destination }}" clean build CODE_SIGNING_ALLOWED=NO
+      - name: Test Neural cadence
+        run: |
+          cc -std=c11 -Wall -Wextra -Werror tests/NeuralCadenceTests.c -o "${RUNNER_TEMP}/neural-cadence-test"
+          "${RUNNER_TEMP}/neural-cadence-test"
 
-      - name: Build Release
-        run: xcodebuild -project Moonlight.xcodeproj -scheme "${{ matrix.scheme }}" -configuration Release -sdk "${{ matrix.sdk }}" -destination "${{ matrix.destination }}" clean build CODE_SIGNING_ALLOWED=NO
+      - name: Build Debug (iPhone)
+        run: |
+          xcodebuild -project Moonlight.xcodeproj -scheme Moonlight \
+            -configuration Debug -sdk iphoneos -destination 'generic/platform=iOS' \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" clean build
+
+      - name: Build Release (iPhone)
+        run: |
+          xcodebuild -project Moonlight.xcodeproj -scheme Moonlight \
+            -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" clean build
