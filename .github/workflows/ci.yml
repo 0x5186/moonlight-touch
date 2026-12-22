@@ -55,4 +55,30 @@ jobs:
         run: |
           xcodebuild -project Moonlight.xcodeproj -scheme Moonlight \
             -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' \
+            -derivedDataPath "${RUNNER_TEMP}/moonlight-release" \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" clean build
+
+      # Package the already compiled Release app on this same runner.
+      # No second macOS job or separate recompilation is required.
+      - name: Create unsigned IPA
+        if: github.event_name != 'pull_request'
+        shell: bash
+        run: |
+          set -- "${RUNNER_TEMP}/moonlight-release/Build/Products/Release-iphoneos/"*.app
+          if [ "$#" -ne 1 ] || [ ! -d "$1" ]; then
+            echo "Expected exactly one Release iPhone app"
+            exit 1
+          fi
+          IPA_DIR="$(mktemp -d)"
+          mkdir -p "$IPA_DIR/Payload"
+          cp -R "$1" "$IPA_DIR/Payload/"
+          (cd "$IPA_DIR" && zip -qry "${GITHUB_WORKSPACE}/Moonlight-Touch.ipa" Payload)
+          unzip -tq "${GITHUB_WORKSPACE}/Moonlight-Touch.ipa"
+
+      - name: Upload Moonlight Touch IPA
+        if: github.event_name != 'pull_request'
+        uses: actions/upload-artifact@v4
+        with:
+          name: Moonlight-Touch
+          path: Moonlight-Touch.ipa
+          if-no-files-found: error
