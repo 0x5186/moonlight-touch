@@ -1,0 +1,58 @@
+version: 2.1
+
+jobs:
+  build-unsigned-ipa:
+    macos:
+      xcode: "16.4.0"
+    resource_class: m4pro.medium
+    steps:
+      - checkout
+      - run:
+          name: Fetch submodules and iPhone dependencies
+          command: |
+            git submodule sync --recursive
+            git submodule update --init --recursive
+            python3 setup-deps.py
+      - run:
+          name: Verify iPhone SDK and Neural tests
+          command: |
+            xcodebuild -version
+            xcrun --sdk iphoneos --show-sdk-path
+            cc -std=c11 -Wall -Wextra -Werror tests/NeuralCadenceTests.c -o /tmp/neural-cadence-test
+            /tmp/neural-cadence-test
+            cc -std=c11 -Wall -Wextra -Werror tests/NeuralOverlayMathTests.c -lm -o /tmp/neural-overlay-test
+            /tmp/neural-overlay-test
+      - run:
+          name: Build Moonlight Release for iPhone
+          command: |
+            xcodebuild -project Moonlight.xcodeproj -scheme Moonlight \
+              -configuration Release -sdk iphoneos \
+              -destination 'generic/platform=iOS' \
+              -derivedDataPath "$PWD/build-circleci" \
+              CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" clean build
+      - run:
+          name: Package unsigned IPA
+          command: |
+            set -- "$PWD/build-circleci/Build/Products/Release-iphoneos/"*.app
+            if [ "$#" -ne 1 ] || [ ! -d "$1" ]; then
+              echo "Expected exactly one Release iPhone app"
+              exit 1
+            fi
+            mkdir -p "$PWD/artifacts"
+            OUT="$PWD/artifacts/Moonlight-Touch.ipa"
+            IPA_DIR="$(mktemp -d)"
+            mkdir -p "$IPA_DIR/Payload"
+            cp -R "$1" "$IPA_DIR/Payload/"
+            (cd "$IPA_DIR" && zip -qry "$OUT" Payload)
+            unzip -tq "$OUT"
+      - store_artifacts:
+          path: artifacts/Moonlight-Touch.ipa
+          destination: Moonlight-Touch.ipa
+
+workflows:
+  moonlight-neural-ipa:
+    jobs:
+      - build-unsigned-ipa:
+          filters:
+            branches:
+              only: moonlight-neural
