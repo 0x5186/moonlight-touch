@@ -3,6 +3,7 @@ param(
     [string]$Dataset,
     [string]$ExportOnly,
     [string]$Distro = 'Ubuntu',
+    [ValidateSet('yolo11n.pt','yolo11m.pt')][string]$Model,
     [ValidateRange(1,500)][int]$Epochs = 30,
     [ValidateRange(320,640)][int]$ImageSize = 416,
     [ValidateRange(1,32)][int]$Batch = 4,
@@ -10,7 +11,7 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 if ($ImageSize % 32 -ne 0) { throw 'ImageSize doit etre un multiple de 32.' }
-if ($ExportOnly -and ($Dataset -or $PrepareOnly)) { throw 'ExportOnly ne peut pas etre combine avec Dataset ou PrepareOnly.' }
+if ($ExportOnly -and ($Dataset -or $PrepareOnly -or $Model)) { throw 'ExportOnly ne peut pas etre combine avec Dataset, PrepareOnly ou Model.' }
 if (-not (Get-Command wsl.exe -ErrorAction SilentlyContinue)) { throw 'Installe WSL Ubuntu avec wsl --install -d Ubuntu (PowerShell administrateur), puis redemarre.' }
 if (-not $Dataset -and -not $ExportOnly) {
     Add-Type -AssemblyName System.Windows.Forms
@@ -40,6 +41,7 @@ if ($ExportOnly) {
     $commandArgs += (Convert-WslPath $archive)
 }
 $commandArgs += @('--output', $wslResults, '--epochs', "$Epochs", '--imgsz', "$ImageSize", '--batch', "$Batch")
+if ($Model) { $commandArgs += @('--model', $Model) }
 if ($PrepareOnly) { $commandArgs += '--prepare-only' }
 Write-Host 'Lancement de Neural Training dans WSL. Tes donnees restent sur ton PC.'
 & wsl.exe @commandArgs
