@@ -145,6 +145,22 @@ class ModelSelectionTests(unittest.TestCase):
                 with patch.object(sys,'argv',argv), patch('train_coreml.prepare_dataset', return_value=(Path('data.yaml'),{})), patch('train_coreml.train_detector') as train:
                     self.assertEqual(main(),0)
                     self.assertEqual(train.call_args.args[2].model,expected)
+    def test_select_device_or_default(self):
+        for extra, expected in (([], 'cpu'), (['--device','0'], '0')):
+            with self.subTest(expected=expected), tempfile.TemporaryDirectory() as root:
+                argv=['train_coreml.py','own-images.zip','--output',root,*extra]
+                with patch.object(sys,'argv',argv), patch('train_coreml.prepare_dataset', return_value=(Path('data.yaml'),{})), patch('train_coreml.train_detector') as train:
+                    self.assertEqual(main(),0)
+                    self.assertEqual(train.call_args.args[2].device,expected)
+
+    def test_reject_invalid_device_or_gpu_without_training(self):
+        for argv in (['train_coreml.py','own-images.zip','--device','nonsense'],
+                     ['train_coreml.py','own-images.zip','--prepare-only','--device','0'],
+                     ['train_coreml.py','--export-only','best.pt','--device','0']):
+            with self.subTest(argv=argv), patch.object(sys,'argv',argv), self.assertRaises(SystemExit) as error:
+                main()
+            self.assertEqual(error.exception.code,2)
+
     def test_reject_arbitrary_model_path(self):
         with patch.object(sys,'argv',['train_coreml.py','own-images.zip','--model','unknown.pt']):
             with self.assertRaises(SystemExit) as error:

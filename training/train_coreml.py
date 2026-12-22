@@ -335,22 +335,32 @@ def train_detector(yaml, output, args, data_report):
     YOLO = local_ultralytics(output)
     import torch
     torch.set_num_threads(max(1, min(4, os.cpu_count() or 1)))
+    if args.device == '0':
+        require(torch.cuda.is_available() and torch.cuda.device_count() > 0,
+                'CUDA indisponible ; vérifie le GPU NVIDIA dans WSL et utilise train_wsl.sh --device 0.')
+        print(f'Entraînement GPU : {torch.cuda.get_device_name(0)}', flush=True)
+    else:
+        print('Entraînement CPU', flush=True)
     os.chdir(output)  # downloaded initial weights stay in the ignored run folder
     print(f'Modèle initial : {args.model}', flush=True)
     model = YOLO(args.model)
-    model.train(data=str(yaml), epochs=args.epochs, imgsz=args.imgsz, batch=args.batch, device='cpu', workers=0,
+    model.train(data=str(yaml), epochs=args.epochs, imgsz=args.imgsz, batch=args.batch, device=args.device, workers=0,
                 project=str(output/'runs'), name='train', exist_ok=False, seed=42, deterministic=True, patience=10)
     best = output/'runs'/'train'/'weights'/'best.pt'
     require(best.is_file(), 'Entraînement terminé sans checkpoint best.pt.')
     print(f'Checkpoint conservé : {best}', flush=True)
     trained = YOLO(str(best))
-    metrics = trained.val(data=str(yaml), split='test', imgsz=args.imgsz, batch=args.batch, device='cpu', workers=0,
+    metrics = trained.val(data=str(yaml), split='test', imgsz=args.imgsz, batch=args.batch, device=args.device, workers=0,
                           project=str(output/'runs'), name='test', exist_ok=False, plots=False)
-    report = {'model': args.model, 'test_images': data_report['splits']['test']['images'], 'test_boxes': data_report['splits']['test']['boxes'],
+    report = {'model': args.model, 'device': args.device, 'test_images': data_report['splits']['test']['images'], 'test_boxes': data_report['splits']['test']['boxes'],
               'map50': float(metrics.box.map50), 'map50_95': float(metrics.box.map),
               'warning': 'Résultats sur le jeu de test fourni; vérifier aussi de nouvelles sessions indépendantes.'}
     (output/'test-metrics.json').write_text(json.dumps(report, ensure_ascii=False, indent=2)+'\n', encoding='utf-8')
     print(json.dumps(report,ensure_ascii=False,indent=2), flush=True)
+    # The export path always uses CPU. Release GPU training/validation objects first.
+    del trained, model
+    if args.device == '0':
+        torch.cuda.empty_cache()
     export_detector(best, output, args.imgsz)
 
 
@@ -359,6 +369,7 @@ def main():
     parser.add_argument('dataset', nargs='?', help='ZIP COCO mono-classe humanoid')
     parser.add_argument('--output', type=Path, default=Path(__file__).resolve().parent/'results', help='Dossier parent des essais')
     parser.add_argument('--model', choices=TRAIN_MODELS, help='Architecture initiale pour les images fixes (par défaut : yolo11n.pt)')
+    parser.add_argument('--device', choices=('cpu', '0'), default='cpu', help='Périphérique d’entraînement : cpu (défaut) ou 0 (GPU NVIDIA CUDA)')
     parser.add_argument('--epochs', type=int, default=30)
     parser.add_argument('--imgsz', type=int, default=416)
     parser.add_argument('--batch', type=int, default=4)
@@ -368,6 +379,8 @@ def main():
     args = parser.parse_args()
     if args.export_only and (args.dataset or args.prepare_only or args.group_variants or args.model):
         parser.error('--export-only ne doit pas être combiné avec le dataset, --prepare-only, --group-variants ou --model')
+    if args.device == '0' and (args.prepare_only or args.export_only):
+        parser.error('--device 0 sert uniquement à l’entraînement ; préparation et export utilisent le CPU')
     args.model = args.model or TRAIN_MODELS[0]
     if not args.export_only and not args.dataset:
         parser.error('Indique le ZIP COCO')

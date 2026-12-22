@@ -25,7 +25,7 @@ Le nom `val/` est également accepté à la place de `valid/`. Un ZIP de simples
 
 ## 2. Installer Ubuntu via WSL (une seule fois)
 
-L'entraînement utilise le CPU par défaut. L'export Core ML d'Ultralytics se fait sous Linux x86-64 ou macOS, pas sous Windows natif. Sur Windows 11, ouvre PowerShell en administrateur :
+L'entraînement utilise le CPU par défaut, ou un GPU NVIDIA CUDA avec l'option WSL `--device 0`. L'export Core ML d'Ultralytics se fait sous Linux x86-64 ou macOS, pas sous Windows natif. Sur Windows 11, ouvre PowerShell en administrateur :
 
 ```powershell
 wsl --install -d Ubuntu
@@ -86,6 +86,31 @@ powershell -NoProfile -File .\training\train_windows.ps1
 ```
 
 Tu peux aussi passer directement le chemin du ZIP via `-Dataset "C:\Users\...\mon-dataset.zip"`. Les paramètres par défaut sont 30 époques, 416 pixels, batch de 4. Tu peux sélectionner `-Model yolo11m.pt` pour comparer les architectures sur images fixes, ou modifier `-Epochs`, `-ImageSize` (multiple de 32, entre 320 et 640), `-Batch`.
+
+### Accélérer l'entraînement avec un GPU NVIDIA (WSL)
+
+Vérifie d'abord, depuis PowerShell :
+
+```powershell
+wsl --list --verbose
+wsl -- nvidia-smi
+```
+
+La distribution doit utiliser WSL 2, et le GPU doit apparaître dans WSL, pas uniquement dans Windows. Installe ou actualise le pilote NVIDIA **Windows** si nécessaire ; n'installe pas de pilote NVIDIA Linux dans WSL. Voir [CUDA sur WSL](https://docs.nvidia.com/cuda/wsl-user-guide/).
+
+Dans Ubuntu, depuis la racine du dépôt, tu peux préparer et tester l'environnement CUDA sans interrompre un entraînement CPU déjà en cours :
+
+```bash
+bash training/train_wsl.sh --check-cuda
+```
+
+Une fois `CUDA OK` affiché, lance un nouvel entraînement (le ZIP est inchangé) :
+
+```bash
+bash training/train_wsl.sh "/mnt/c/Users/TON_NOM/Downloads/mon-dataset.zip" --model yolo11m.pt --group-variants --device 0 --epochs 30 --imgsz 416 --batch 2 --output /mnt/c/Users/TON_NOM/Downloads/Neural-results-M-GPU
+```
+
+La première utilisation de `--device 0` installe PyTorch 2.7.0 CUDA 12.6 et les dépendances dans un environnement séparé (téléchargement de plusieurs Gio). Les essais CPU ne sont pas modifiés. Le script contrôle CUDA avant l'entraînement et échoue explicitement s'il n'est pas disponible : aucun repli silencieux sur le CPU. L'évaluation du modèle utilise aussi le GPU ; l'export Core ML reste sur CPU. Sur une carte de 4 Gio de VRAM, commence avec un batch de 2 ; si une erreur CUDA « out of memory » se produit, réessaie avec `--batch 1`. Chaque commande démarre un nouvel essai, elle ne reprend pas un entraînement CPU interrompu. Ne lance pas les deux entraînements simultanément au moment de mesurer la vitesse.
 
 ### Comparer YOLO11n et YOLO11m
 
