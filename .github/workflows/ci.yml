@@ -6,6 +6,17 @@ on:
     branches:
       - master
   workflow_dispatch:
+    inputs:
+      runner:
+        description: macOS runner pool
+        type: choice
+        required: true
+        default: macos-26-intel
+        options:
+          - macos-26-intel
+          - macos-26
+          - macos-15
+          - macos-15-intel
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -17,9 +28,9 @@ permissions:
 jobs:
   build:
     name: Build (iOS)
-    # Try the Apple Silicon pool after repeated Intel runner allocation failures.
-    # The target remains a physical iPhone (iphoneos), not a simulator.
-    runs-on: macos-15
+    # Retry a different hosted pool without changing the actual iPhone build.
+    # Manual runs can select the previously successful macos-15 pool.
+    runs-on: ${{ inputs.runner || 'macos-26-intel' }}
 
     steps:
       - name: Checkout
