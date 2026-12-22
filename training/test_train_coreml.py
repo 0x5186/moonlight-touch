@@ -2,13 +2,14 @@ import io
 import json
 from pathlib import Path
 import tempfile
+import sys
 import unittest
 from unittest.mock import patch
 from types import SimpleNamespace as NS
 import zipfile
 
 from PIL import Image
-from train_coreml import coco_box_to_yolo, prepare_dataset, export_detector, regroup_converted_images, verify_coreml_labels
+from train_coreml import coco_box_to_yolo, prepare_dataset, export_detector, regroup_converted_images, verify_coreml_labels, main
 
 
 def make_zip(path, *, category='humanoid', bad_box=False, rounding_box=False, duplicate=False, aug_overlap=False, shared_variants=False, traversal=False):
@@ -135,6 +136,21 @@ class PrepareTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,'non autorisé'):
                 prepare_dataset(z,root/'converted')
             self.assertFalse((root/'escape.txt').exists())
+
+class ModelSelectionTests(unittest.TestCase):
+    def test_select_model_or_default(self):
+        for extra, expected in (([], 'yolo11n.pt'), (['--model','yolo11m.pt'], 'yolo11m.pt')):
+            with self.subTest(expected=expected), tempfile.TemporaryDirectory() as root:
+                argv=['train_coreml.py','own-images.zip','--output',root,*extra]
+                with patch.object(sys,'argv',argv), patch('train_coreml.prepare_dataset', return_value=(Path('data.yaml'),{})), patch('train_coreml.train_detector') as train:
+                    self.assertEqual(main(),0)
+                    self.assertEqual(train.call_args.args[2].model,expected)
+    def test_reject_arbitrary_model_path(self):
+        with patch.object(sys,'argv',['train_coreml.py','own-images.zip','--model','unknown.pt']):
+            with self.assertRaises(SystemExit) as error:
+                main()
+            self.assertEqual(error.exception.code,2)
+
 
 class CoreMLLabelTests(unittest.TestCase):
     @staticmethod
