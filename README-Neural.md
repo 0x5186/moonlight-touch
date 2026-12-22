@@ -1,4 +1,14 @@
-# Moonlight Neural — prototype 0.6 (iOS)
+# Moonlight Neural — prototype 0.7 (iOS)
+
+## New in 0.7: separate relative movement for a personal full-screen 3D demo
+
+The 0.6 desktop cursor mode sends absolute mouse positions. A browser demo using Pointer Lock instead receives relative mouse motion, and interpreting absolute positioning as camera motion can produce abrupt rotation. The desktop mode remains unchanged.
+
+For your own full-screen 3D demo with captured mouse input, select **Moonlight Neural → Analyse vidéo et détection → Démo 3D personnelle · caméra relative → Activer le suivi relatif · 30 i/s**. Keep the demo viewport centered and do not zoom the stream. Hold **Suivre** to test; release immediately if motion is incorrect. The region and lock behavior are the same as the desktop mode. No clicks or existing button binding changes are made.
+
+The relative mode sends only bounded motion counts based on the object's offset from the center of the streamed video, with a small dead zone, optional smoothing and filter reset on each new hold. The default limit is 4 counts per frame per axis (configurable from 1 to 12) and smoothing is 50% (0–90%). Host sensitivity depends on the demo, so start with the low default. Motion stops when the hold ends or the lock is lost. No claim is made that the game is detected or that pointer lock is detected automatically: choose the appropriate mode yourself. Test on-device first; the portable tests check direction, caps, dead zone, reset, invalid data and fractional movement.
+
+The section below documents the previous desktop prototype.
 
 ## New in 0.6: configurable analysis area and absolute desktop cursor test
 

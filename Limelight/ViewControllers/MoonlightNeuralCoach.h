@@ -13,9 +13,10 @@ NS_ASSUME_NONNULL_BEGIN
 - (BOOL)startDetectionWithTargetFPS:(NSUInteger)fps;
 - (void)attachDetectionOverlayToView:(UIView *)view;
 // The callback receives a point in the attached view's coordinate system.
-// Return NO if the stream or absolute pointer destination is unavailable.
-- (void)setCursorHandler:(BOOL (^ _Nullable)(CGPoint location))handler;
-- (void)setTrackingEnabled:(BOOL)enabled;
+// Return NO if the stream or selected input destination is unavailable.
+// firstFrame resets the relative filter at the beginning of each new hold.
+- (void)setCursorHandler:(BOOL (^ _Nullable)(CGPoint location, BOOL relative, BOOL firstFrame))handler;
+- (void)setTrackingEnabled:(BOOL)enabled relative:(BOOL)relative;
 - (void)stop;
 - (void)setPaused:(BOOL)paused;
 - (NSString *)report;

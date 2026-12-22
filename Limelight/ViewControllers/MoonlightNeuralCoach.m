@@ -206,9 +206,9 @@ static NeuralOverlayRect NeuralMathRect(CGRect r) {
     NeuralDetectionOverlay *_detectionOverlay;
     NSTimer *_detectionOverlayTimer;
     UIButton *_trackingButton;
-    BOOL (^_cursorHandler)(CGPoint);
+    BOOL (^_cursorHandler)(CGPoint, BOOL, BOOL);
     // Main-thread state. No tracking is armed by default or on resume.
-    BOOL _trackingEnabled, _trackingHeld, _trackingLost;
+    BOOL _trackingEnabled, _trackingRelative, _trackingHeld, _trackingLost;
     double _trackingStart, _lastTrackingFrame;
     NeuralDetectedObject *_lockedObject;
     // Protected by @synchronized(self): capture gates and statistics.
@@ -287,14 +287,16 @@ static NeuralOverlayRect NeuralMathRect(CGRect r) {
     [self updateDetectionOverlayTimer];
 }
 
-- (void)setCursorHandler:(BOOL (^)(CGPoint))handler {
+- (void)setCursorHandler:(BOOL (^)(CGPoint, BOOL, BOOL))handler {
     NSAssert(NSThread.isMainThread,@"Cursor callback must be configured on main thread");
     _cursorHandler=[handler copy];
 }
-- (void)setTrackingEnabled:(BOOL)enabled {
+- (void)setTrackingEnabled:(BOOL)enabled relative:(BOOL)relative {
     NSAssert(NSThread.isMainThread,@"Tracking must be configured on main thread");
     [self trackingReleased];
     _trackingEnabled=enabled;
+    _trackingRelative=enabled && relative;
+    _trackingButton.accessibilityHint=_trackingRelative?@"Maintenir pour suivre un objet dans la démo 3D plein écran":@"Maintenir pour suivre un objet du bureau distant";
     [self updateDetectionOverlayTimer];
 }
 - (void)trackingPressed {
@@ -323,7 +325,7 @@ static NeuralOverlayRect NeuralMathRect(CGRect r) {
     [_trackingButton setTitle:@"Perdu" forState:UIControlStateNormal];
 }
 // Only one event per newly completed, fresh sample, and only while held.
-// There is no click, synthetic button press, or relative movement.
+// There is no click or synthetic button press. Relative movement is a separate opt-in mode.
 - (void)updateTrackingWithObjects:(NSArray<NeuralDetectedObject *> *)objects
                              frame:(double)frame imageSize:(CGSize)imageSize roi:(CGRect)roi {
     if (!_trackingEnabled || !_trackingHeld || _trackingLost) return;
@@ -363,7 +365,7 @@ static NeuralOverlayRect NeuralMathRect(CGRect r) {
                              (1.0-CGRectGetMidY(box))*_detectionOverlay.bounds.size.height);
     CGPoint inParent=[_detectionOverlay convertPoint:point toView:_detectionOverlay.superview];
     // Controller independently checks connection, menu state and video bounds.
-    if (!_cursorHandler || !_cursorHandler(inParent)) { [self loseTracking]; return; }
+    if (!_cursorHandler || !_cursorHandler(inParent,_trackingRelative,_lockedObject==nil)) { [self loseTracking]; return; }
     _lockedObject=candidate;
 }
 
@@ -506,13 +508,13 @@ static NeuralOverlayRect NeuralMathRect(CGRect r) {
 }
 
 - (void)startWithTargetFPS:(NSUInteger)fps {
-    [self setTrackingEnabled:NO];
+    [self setTrackingEnabled:NO relative:NO];
     [self startCaptureWithTargetFPS:fps modelURL:nil];
 }
 
 - (BOOL)startDetectionWithTargetFPS:(NSUInteger)fps {
     NSAssert(NSThread.isMainThread, @"Neural lifecycle must run on main thread");
-    [self setTrackingEnabled:NO];
+    [self setTrackingEnabled:NO relative:NO];
     NSURL *url = NeuralCurrentModelURL();
     if (!url) return NO;
     return [self startCaptureWithTargetFPS:fps modelURL:url];
@@ -606,6 +608,7 @@ static NeuralOverlayRect NeuralMathRect(CGRect r) {
     NSAssert(NSThread.isMainThread, @"Neural lifecycle must run on main thread");
     _wanted = NO;
     _trackingEnabled=NO;
+    _trackingRelative=NO;
     [self trackingReleased];
     @synchronized (self) {
         _accepting = NO;
@@ -900,7 +903,7 @@ static NeuralOverlayRect NeuralMathRect(CGRect r) {
             if (_detectorError) [report appendFormat:@"\nErreur Core ML : %@",_detectorError];
             [report appendFormat:@"\nZone : %.0f × %.0f %% du cadre (rectangle bleu).",
                 _detectorROI.size.width*100,_detectorROI.size.height*100];
-            [report appendString:_trackingEnabled?@"\nTest curseur absolu : seulement pendant le maintien de Suivre.":@"\nMode détection : aucune commande automatique."];
+            [report appendString:_trackingEnabled?(_trackingRelative?@"\nTest caméra relative : seulement pendant le maintien de Suivre.":@"\nTest curseur absolu : seulement pendant le maintien de Suivre."):@"\nMode détection : aucune commande automatique."];
         } else [report appendString:@"\nIA locale pré-entraînée (similarité visuelle). Aucun score de visée ni commande automatique."];
         return report;
     }

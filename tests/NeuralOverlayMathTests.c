@@ -34,5 +34,29 @@ int main(void) {
     assert(!NeuralRectCanContinue(a,far));
     assert(!NeuralRectCanContinue(a,(NeuralOverlayRect){.2,.3,.02,.02}));
     assert(NeuralRectCenterDistanceSquared(a,a)==0);
+    NeuralRelativeMotion motion={0};
+    NeuralRelativeDelta d=NeuralRelativeMotionStep(&motion,1,-1,4,50);
+    assert(d.x==2 && d.y==-2);
+    for (int i=0;i<60;i++) {
+        d=NeuralRelativeMotionStep(&motion,100,-100,4,50);
+        assert(d.x>=0 && d.x<=4 && d.y<=0 && d.y>=-4);
+    }
+    d=NeuralRelativeMotionStep(&motion,0,0,4,50);
+    assert(d.x==0 && d.y==0 && near(motion.filteredX,0) && near(motion.residualY,0));
+    d=NeuralRelativeMotionStep(&motion,1,0,12,0);
+    assert(d.x==12 && d.y==0);
+    d=NeuralRelativeMotionStep(&motion,-1,0,12,50);
+    assert(d.x==-6 && d.y==0);
+    d=NeuralRelativeMotionStep(&motion,NAN,0,12,0);
+    assert(d.x==0 && d.y==0 && near(motion.filteredX,0));
+    int smallTotal=0;
+    for (int i=0;i<100;i++) {
+        d=NeuralRelativeMotionStep(&motion,.05,0,4,50);
+        assert(d.x>=0 && d.x<=4 && d.y==0);
+        smallTotal+=d.x;
+    }
+    assert(smallTotal>0 && smallTotal<40);
+    d=NeuralRelativeMotionStep(&motion,.01,-.01,4,50);
+    assert(d.x==0 && d.y==0);
     return 0;
 }

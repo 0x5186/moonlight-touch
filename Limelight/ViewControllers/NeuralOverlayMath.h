@@ -82,4 +82,46 @@ static inline bool NeuralRectCanContinue(NeuralOverlayRect previous, NeuralOverl
         (overlap>=.10 || NeuralRectCenterDistanceSquared(previous,next)<=maxShift*maxShift);
 }
 
+// Pointer-lock demo applications consume small relative motion counts, not
+// desktop absolute positions. Input error is normalized to half the video
+// dimensions, and each axis is bounded independently. State belongs to a hold.
+typedef struct {
+    double filteredX, filteredY, residualX, residualY;
+} NeuralRelativeMotion;
+typedef struct { int x,y; } NeuralRelativeDelta;
+
+static inline int NeuralRelativeAxis(double error, int maxStep, double retention,
+                                     double *filtered, double *residual) {
+    // Drop stored motion immediately near center or when direction reverses.
+    if (!isfinite(error) || fabs(error)<=.02) {
+        *filtered=0; *residual=0;
+        return 0;
+    }
+    double requested=NeuralClamp(error*1.5,-1,1)*maxStep;
+    if (*filtered*requested<0 || *residual*requested<0) {
+        *filtered=0; *residual=0;
+    }
+    *filtered=retention*(*filtered)+(1-retention)*requested;
+    double accumulated=*filtered+*residual;
+    int delta=(int)trunc(NeuralClamp(accumulated,-maxStep,maxStep));
+    *residual=NeuralClamp(accumulated-delta,-.999,.999);
+    // Never carry motion beyond the current hold or beyond this axis limit.
+    return delta;
+}
+
+static inline NeuralRelativeDelta NeuralRelativeMotionStep(NeuralRelativeMotion *state,
+        double errorX,double errorY,double maxStep,double smoothingPercent) {
+    NeuralRelativeDelta delta={0,0};
+    if (!state) return delta;
+    if (!isfinite(errorX) || !isfinite(errorY)) {
+        *state=(NeuralRelativeMotion){0};
+        return delta;
+    }
+    int cap=(int)NeuralClamp(isfinite(maxStep)?maxStep:4,1,12);
+    double retention=NeuralClamp(isfinite(smoothingPercent)?smoothingPercent:50,0,90)/100;
+    delta.x=NeuralRelativeAxis(errorX,cap,retention,&state->filteredX,&state->residualX);
+    delta.y=NeuralRelativeAxis(errorY,cap,retention,&state->filteredY,&state->residualY);
+    return delta;
+}
+
 #endif
