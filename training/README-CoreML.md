@@ -1,6 +1,6 @@
 # Moonlight Neural — entraînement local et export Core ML
 
-Ce parcours entraîne un petit détecteur mono-classe YOLO11n sur tes propres captures annotées, pour l'analyse d'images fixes dans Neural Studio V0.4. Il ne modifie pas les commandes, ne traite pas la partie en direct et n'utilise pas d'images intégrées à ce dépôt.
+Ce parcours entraîne un détecteur mono-classe YOLO11n (par défaut) ou YOLO11m sur tes propres captures annotées, pour l'analyse d'images fixes dans Neural Studio V0.4. Il ne modifie pas les commandes, ne traite pas la partie en direct et n'utilise pas d'images intégrées à ce dépôt.
 
 ## 1. Préparer tes annotations
 
@@ -85,7 +85,11 @@ Si tu utilises déjà une version compatible de Python dans Ubuntu, tu peux lanc
 powershell -NoProfile -File .\training\train_windows.ps1
 ```
 
-Tu peux aussi passer directement le chemin du ZIP via `-Dataset "C:\Users\...\mon-dataset.zip"`. Les paramètres par défaut sont 30 époques, 416 pixels, batch de 4. Tu peux modifier `-Epochs`, `-ImageSize` (multiple de 32, entre 320 et 640), `-Batch`.
+Tu peux aussi passer directement le chemin du ZIP via `-Dataset "C:\Users\...\mon-dataset.zip"`. Les paramètres par défaut sont 30 époques, 416 pixels, batch de 4. Tu peux sélectionner `-Model yolo11m.pt` pour comparer les architectures sur images fixes, ou modifier `-Epochs`, `-ImageSize` (multiple de 32, entre 320 et 640), `-Batch`.
+
+### Comparer YOLO11n et YOLO11m
+
+L'option `--model yolo11m.pt` choisit l'architecture medium pour un nouvel entraînement sur des images autorisées. Le choix sans option reste YOLO11n. Le checkpoint nano existant reste intact et chaque essai possède un dossier séparé. YOLO11m est nettement plus lourd : malgré l'export Core ML NMS en FP16 par défaut, sa latence et sa consommation sur iPhone doivent être mesurées sur images fixes.
 
 ### Variantes d'une même capture
 
@@ -97,7 +101,7 @@ bash training/train_wsl.sh "/mnt/c/Users/TON_NOM/Downloads/mon-dataset.zip" --pr
 
 Le rapport indique les images déplacées. Pour le parcours complet, garde `--group-variants` lors de la validation et de l'entraînement, en retirant seulement `--prepare-only` à l'étape suivante. Si un groupe perd toutes ses images annotées, il faut ajouter des captures originales indépendantes. Les noms et les hashes ne détectent pas toutes les scènes quasi identiques; la séparation des sessions de capture reste nécessaire et les variantes dans le test peuvent surpondérer une scène. Cette option ne désactive pas les validations de classes ou rectangles.
 
-La première exécution installe les dépendances dans un environnement Python isolé dans Ubuntu et télécharge les poids pré-entraînés YOLO11n. Il faut une connexion Internet, de l'espace disque et de la patience sur CPU. Les scripts ne téléversent pas le dataset et désactivent les intégrations facultatives de journalisation distante.
+La première exécution installe les dépendances dans un environnement Python isolé dans Ubuntu et télécharge les poids pré-entraînés du modèle choisi. Il faut une connexion Internet, de l'espace disque et de la patience sur CPU. Les scripts ne téléversent pas le dataset et désactivent les intégrations facultatives de journalisation distante.
 
 Si Windows bloque les scripts PowerShell, tu peux lancer directement depuis Ubuntu (adapte les chemins à ton PC) :
 
