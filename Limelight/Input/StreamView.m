@@ -8,6 +8,7 @@
 
 #import "StreamView.h"
 #include <Limelight.h>
+#include <math.h>
 #import "DataManager.h"
 #import "ControllerSupport.h"
 #import "KeyboardSupport.h"
@@ -670,6 +671,23 @@ static const double X1_MOUSE_SPEED_DIVISOR = 2.5;
 }
 
 #if !TARGET_OS_TV
+- (BOOL)sendNeuralCursorPoint:(CGPoint)location {
+    NSAssert(NSThread.isMainThread, @"Cursor updates must run on main thread");
+    if (!self.window || !isfinite(streamAspectRatio) || streamAspectRatio<=0 ||
+        !isfinite(location.x) || !isfinite(location.y)) return NO;
+    CGSize size=[self getVideoAreaSize];
+    if (!isfinite(size.width) || !isfinite(size.height) || size.width<1 ||
+        size.height<1 || size.width>32767 || size.height>32767) return NO;
+    CGRect video=CGRectMake(self.bounds.origin.x+(self.bounds.size.width-size.width)/2,
+                            self.bounds.origin.y+(self.bounds.size.height-size.height)/2,
+                            size.width,size.height);
+    if (!CGRectContainsPoint(video,location)) return NO;
+    short width=(short)ceil(size.width), height=(short)ceil(size.height);
+    short x=(short)MAX(0,MIN(width-1,lround(location.x-CGRectGetMinX(video))));
+    short y=(short)MAX(0,MIN(height-1,lround(location.y-CGRectGetMinY(video))));
+    return LiSendMousePositionEvent(x,y,width,height)==0;
+}
+
 - (void) updateCursorLocation:(CGPoint)location isMouse:(BOOL)isMouse {
     CGPoint normalizedLocation = [self adjustCoordinatesForVideoArea:location];
     CGSize videoSize = [self getVideoAreaSize];

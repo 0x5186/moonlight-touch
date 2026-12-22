@@ -1,6 +1,17 @@
-# Moonlight Neural — prototype 0.5 (iOS)
+# Moonlight Neural — prototype 0.6 (iOS)
 
-This experimental, opt-in, read-only module measures the local video presentation pipeline for a coaching feature in a user's own training game. It does not send game inputs, maintain object identities, or change aim. Existing Moonlight streaming, HUD, controller profiles and Sunshine compatibility are unchanged.
+## New in 0.6: configurable analysis area and absolute desktop cursor test
+
+- In the stream settings, open **Moonlight Neural → Analyse vidéo et détection**. The four sliders under **Zone de détection** set width, height and horizontal/vertical position. Defaults are 60% × 60%, centered. Set both dimensions to 100% to restore full-frame inference.
+- Vision receives the explicitly cropped, orientation-corrected app-screen image. Boxes are remapped to the original screen coordinates; the dashed blue rectangle shows the analyzed region, and green boxes show detections. Changing the region takes effect when the stream resumes.
+- The ordinary 15/30 fps detection options remain read-only. For a test with a moving object on your own remote desktop, choose **Activer le suivi · 30 i/s**. Hold the separate **Suivre** button: the first fresh detection closest to the region center is selected (orange). Subsequent frames use same-label spatial matching. This is a conservative heuristic, not guaranteed object identity across crossings or occlusion.
+- Release the button to stop. If a selected detection disappears, a fresh frame is unavailable, the view is misaligned, or the cursor destination is invalid, movement stops; release and press again to select a new object. Opening settings, backgrounding, stopping or disconnecting also cancels the hold.
+- Only absolute desktop mouse-position events are sent; no click, M2 remapping, controller input, or relative camera events. The feature is off by default and is not intended for locked-pointer or relative-mouse applications.
+- Validate on iPhone: use a benign moving desktop object; confirm detections outside the zone disappear, the absolute pointer follows only during the hold, and the pointer stops on release or loss. Test multiple objects, zone changes, landscape, letterboxing and the normal read-only mode. ReplayKit can capture Moonlight's own UI and crop preprocessing performance may vary by device; device validation is necessary.
+
+Existing streaming, bindings, HUD, controller profiles and the offline Studio model remain unchanged.
+
+The section below documents the previous read-only prototype.
 
 ## New in 0.5: live Core ML detection (read-only)
 

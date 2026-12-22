@@ -3,6 +3,7 @@
 #import "NeuralModelAccess.h"
 #import "NeuralOverlayMath.h"
 #import <ImageIO/ImageIO.h>
+#import <CoreImage/CoreImage.h>
 #import <UIKit/UIKit.h>
 #import <CoreGraphics/CoreGraphics.h>
 #import <ReplayKit/ReplayKit.h>
@@ -90,16 +91,40 @@ static CGImagePropertyOrientation NeuralSampleOrientation(CMSampleBufferRef samp
     return kCGImagePropertyOrientationUp;
 }
 
+static double NeuralPreferencePercent(NSString *key,double fallback) {
+    NSUserDefaults *defaults=NSUserDefaults.standardUserDefaults;
+    return [defaults objectForKey:key]?[defaults doubleForKey:key]:fallback;
+}
+static CGRect NeuralConfiguredROI(void) {
+    NeuralOverlayRect r=NeuralROIFromPercent(NeuralPreferencePercent(@"NeuralROIWidth",60),
+        NeuralPreferencePercent(@"NeuralROIHeight",60),NeuralPreferencePercent(@"NeuralROICenterX",50),
+        NeuralPreferencePercent(@"NeuralROICenterY",50));
+    return CGRectMake(r.x,r.y,r.width,r.height);
+}
+static NeuralOverlayRect NeuralMathRect(CGRect r) {
+    return (NeuralOverlayRect){r.origin.x,r.origin.y,r.size.width,r.size.height};
+}
+
+// Store only coordinates and labels, never captured pixels or raw observations.
+@interface NeuralDetectedObject : NSObject
+@property(nonatomic) CGRect boundingBox;
+@property(nonatomic,copy) NSString *label;
+@property(nonatomic) float confidence;
+@end
+@implementation NeuralDetectedObject
+@end
+
 @interface NeuralDetectionOverlay : UIView
 @property (nonatomic) CGSize imageSize;
-@property (nonatomic, copy) NSArray<VNRecognizedObjectObservation *> *observations;
+@property (nonatomic, copy) NSArray<NeuralDetectedObject *> *observations;
 @property (nonatomic, copy) NSString *status;
+@property (nonatomic) CGRect roi;
+@property (nonatomic, strong) NeuralDetectedObject *trackedObject;
+- (BOOL)isAlignedWithImageSize:(CGSize)imageSize;
 @end
 
 @implementation NeuralDetectionOverlay
-- (void)drawRect:(CGRect)dirtyRect {
-    CGContextRef context = UIGraphicsGetCurrentContext();
-    if (!context) return;
+- (BOOL)isAlignedWithImageSize:(CGSize)imageSize {
     CGFloat width = self.bounds.size.width, height = self.bounds.size.height;
     // The sample is of the complete app, not the original video texture.
     // Avoid drawing misplaced boxes in a non-full-screen or rotated window.
@@ -110,22 +135,38 @@ static CGImagePropertyOrientation NeuralSampleOrientation(CMSampleBufferRef samp
         fabs(windowRect.origin.y - windowBounds.origin.y) <= 2 &&
         fabs(windowRect.size.width - windowBounds.size.width) <= 2 &&
         fabs(windowRect.size.height - windowBounds.size.height) <= 2;
-    BOOL aligned = fullScreen && NeuralOverlayAspectMatches(self.imageSize.width, self.imageSize.height, width, height);
+    return fullScreen && NeuralOverlayAspectMatches(imageSize.width,imageSize.height,width,height);
+}
+- (void)drawRect:(CGRect)dirtyRect {
+    CGContextRef context=UIGraphicsGetCurrentContext();
+    if (!context) return;
+    CGFloat width=self.bounds.size.width,height=self.bounds.size.height;
+    BOOL aligned=[self isAlignedWithImageSize:self.imageSize];
     UIColor *green = [UIColor colorWithRed:.25 green:1 blue:.58 alpha:1];
     NSDictionary *labelAttributes = @{NSFontAttributeName:[UIFont boldSystemFontOfSize:11],
                                       NSForegroundColorAttributeName:UIColor.whiteColor};
     if (aligned) {
-        [green setStroke];
-        CGContextSetLineWidth(context, 1.5);
-        for (VNRecognizedObjectObservation *object in self.observations) {
+        NeuralOverlayRect region;
+        if (NeuralOverlayProject(NeuralMathRect(self.roi),width,height,&region)) {
+            CGContextSaveGState(context);
+            [[UIColor colorWithRed:.25 green:.75 blue:1 alpha:1] setStroke];
+            CGFloat dashes[]={6,4};
+            CGContextSetLineDash(context,0,dashes,2);
+            CGContextSetLineWidth(context,2.0);
+            CGContextStrokeRect(context,CGRectInset(CGRectMake(region.x,region.y,region.width,region.height),1,1));
+            CGContextRestoreGState(context);
+        }
+        for (NeuralDetectedObject *object in self.observations) {
+            BOOL tracked=object==self.trackedObject;
+            [(tracked?[UIColor colorWithRed:1 green:.67 blue:.15 alpha:1]:green) setStroke];
+            CGContextSetLineWidth(context,tracked?3.0:1.5);
             CGRect box = object.boundingBox;
             NeuralOverlayRect rect;
             if (!NeuralOverlayProject((NeuralOverlayRect){box.origin.x,box.origin.y,box.size.width,box.size.height},
                                       width,height,&rect)) continue;
             CGRect projected = CGRectMake(rect.x,rect.y,rect.width,rect.height);
             CGContextStrokeRect(context, projected);
-            VNClassificationObservation *label = object.labels.firstObject;
-            NSString *text = [NSString stringWithFormat:@"%@ %.0f%%", label.identifier ?: @"objet", label.confidence*100.0];
+            NSString *text = [NSString stringWithFormat:@"%@ %.0f%%", object.label ?: @"objet", object.confidence*100.0];
             CGSize size = [text sizeWithAttributes:labelAttributes];
             CGFloat labelWidth = MIN(size.width + 8, width);
             CGFloat x = MIN(MAX(0,rect.x),MAX(0,width-labelWidth));
@@ -164,6 +205,12 @@ static CGImagePropertyOrientation NeuralSampleOrientation(CMSampleBufferRef samp
     NSString *_error;
     NeuralDetectionOverlay *_detectionOverlay;
     NSTimer *_detectionOverlayTimer;
+    UIButton *_trackingButton;
+    BOOL (^_cursorHandler)(CGPoint);
+    // Main-thread state. No tracking is armed by default or on resume.
+    BOOL _trackingEnabled, _trackingHeld, _trackingLost;
+    double _trackingStart, _lastTrackingFrame;
+    NeuralDetectedObject *_lockedObject;
     // Protected by @synchronized(self): capture gates and statistics.
     BOOL _accepting, _paused, _busy, _hasPrevious;
     NSUInteger _generation, _target, _received, _processed, _busyDrops, _unsupported, _ocrCount, _ocrRuns;
@@ -188,8 +235,9 @@ static CGImagePropertyOrientation NeuralSampleOrientation(CMSampleBufferRef samp
     NSURL *_detectorURL;
     NSString *_detectorName, *_detectorError;
     VNCoreMLRequest *_detectorRequest;
-    NSArray<VNRecognizedObjectObservation *> *_detectorObservations;
+    NSArray<NeuralDetectedObject *> *_detectorObservations;
     CGSize _detectorImageSize;
+    CGRect _detectorROI, _detectorAppliedROI;
     double _detectorLastFrame, _detectorLastSuccess, _detectorIntervalSum, _detectorDuration, _detectorLastMS;
     NSUInteger _detectorRuns, _detectorErrors, _detectorIntervals, _detectorCount;
 
@@ -215,7 +263,108 @@ static CGImagePropertyOrientation NeuralSampleOrientation(CMSampleBufferRef samp
     _detectionOverlay.accessibilityElementsHidden = YES;
     _detectionOverlay.hidden = YES;
     [view addSubview:_detectionOverlay];
+    [_trackingButton removeFromSuperview];
+    _trackingButton=[UIButton buttonWithType:UIButtonTypeSystem];
+    _trackingButton.translatesAutoresizingMaskIntoConstraints=NO;
+    _trackingButton.backgroundColor=[UIColor colorWithWhite:.12 alpha:.88];
+    _trackingButton.layer.cornerRadius=9;
+    _trackingButton.layer.borderWidth=1;
+    _trackingButton.layer.borderColor=UIColor.whiteColor.CGColor;
+    _trackingButton.tintColor=UIColor.whiteColor;
+    _trackingButton.titleLabel.font=[UIFont boldSystemFontOfSize:14];
+    [_trackingButton setTitle:@"Suivre" forState:UIControlStateNormal];
+    _trackingButton.accessibilityHint=@"Maintenir pour suivre un objet du bureau distant";
+    _trackingButton.hidden=YES;
+    [_trackingButton addTarget:self action:@selector(trackingPressed) forControlEvents:UIControlEventTouchDown];
+    [_trackingButton addTarget:self action:@selector(trackingReleased) forControlEvents:UIControlEventTouchUpInside|UIControlEventTouchUpOutside|UIControlEventTouchCancel|UIControlEventTouchDragExit];
+    [view addSubview:_trackingButton];
+    [NSLayoutConstraint activateConstraints:@[
+        [_trackingButton.topAnchor constraintEqualToAnchor:view.safeAreaLayoutGuide.topAnchor constant:8],
+        [_trackingButton.trailingAnchor constraintEqualToAnchor:view.safeAreaLayoutGuide.trailingAnchor constant:-12],
+        [_trackingButton.widthAnchor constraintEqualToConstant:108],
+        [_trackingButton.heightAnchor constraintEqualToConstant:44]
+    ]];
     [self updateDetectionOverlayTimer];
+}
+
+- (void)setCursorHandler:(BOOL (^)(CGPoint))handler {
+    NSAssert(NSThread.isMainThread,@"Cursor callback must be configured on main thread");
+    _cursorHandler=[handler copy];
+}
+- (void)setTrackingEnabled:(BOOL)enabled {
+    NSAssert(NSThread.isMainThread,@"Tracking must be configured on main thread");
+    [self trackingReleased];
+    _trackingEnabled=enabled;
+    [self updateDetectionOverlayTimer];
+}
+- (void)trackingPressed {
+    if (!_trackingEnabled || !_wanted || _state!=NeuralRunning || !_cursorHandler ||
+        UIApplication.sharedApplication.applicationState!=UIApplicationStateActive) return;
+    @synchronized (self) { if (_paused || !_accepting) return; }
+    _trackingHeld=YES;
+    _trackingLost=NO;
+    _trackingStart=CACurrentMediaTime();
+    _lastTrackingFrame=0;
+    _lockedObject=nil;
+    [_trackingButton setTitle:@"Relâcher" forState:UIControlStateNormal];
+    _trackingButton.backgroundColor=[UIColor colorWithRed:.12 green:.43 blue:.75 alpha:.93];
+}
+- (void)trackingReleased {
+    _trackingHeld=NO;
+    _trackingLost=NO;
+    _lockedObject=nil;
+    _lastTrackingFrame=0;
+    [_trackingButton setTitle:@"Suivre" forState:UIControlStateNormal];
+    _trackingButton.backgroundColor=[UIColor colorWithWhite:.12 alpha:.88];
+}
+- (void)loseTracking {
+    _trackingLost=YES;
+    _lockedObject=nil;
+    [_trackingButton setTitle:@"Perdu" forState:UIControlStateNormal];
+}
+// Only one event per newly completed, fresh sample, and only while held.
+// There is no click, synthetic button press, or relative movement.
+- (void)updateTrackingWithObjects:(NSArray<NeuralDetectedObject *> *)objects
+                             frame:(double)frame imageSize:(CGSize)imageSize roi:(CGRect)roi {
+    if (!_trackingEnabled || !_trackingHeld || _trackingLost) return;
+    if (UIApplication.sharedApplication.applicationState!=UIApplicationStateActive ||
+        !frame || CACurrentMediaTime()-frame>.25 ||
+        ![_detectionOverlay isAlignedWithImageSize:imageSize]) {
+        if (_lockedObject) [self loseTracking];
+        return;
+    }
+    if (frame<_trackingStart || frame<=_lastTrackingFrame) return;
+    _lastTrackingFrame=frame;
+    NeuralDetectedObject *candidate=nil;
+    double best=INFINITY;
+    for (NeuralDetectedObject *object in objects) {
+        NeuralOverlayRect r=NeuralMathRect(object.boundingBox);
+        NeuralOverlayRect reference=NeuralMathRect(_lockedObject?_lockedObject.boundingBox:roi);
+        if (_lockedObject && (![object.label isEqualToString:_lockedObject.label] ||
+                              !NeuralRectCanContinue(reference,r))) continue;
+        double distance=NeuralRectCenterDistanceSquared(reference,r);
+        if (!_lockedObject) {
+            // Initial nearest center is measured in screen pixels, not in
+            // independently normalized axes (important on a wide display).
+            double dx=(r.x+r.width/2-reference.x-reference.width/2)*imageSize.width;
+            double dy=(r.y+r.height/2-reference.y-reference.height/2)*imageSize.height;
+            distance=dx*dx+dy*dy;
+        }
+        // Prefer overlap with the existing lock, otherwise use ROI center.
+        double score=_lockedObject?distance+0.05*(1.0-NeuralRectIoU(reference,r)):distance;
+        if (score<best) { best=score; candidate=object; }
+    }
+    if (!candidate) {
+        if (_lockedObject) [self loseTracking];
+        return;
+    }
+    CGRect box=candidate.boundingBox;
+    CGPoint point=CGPointMake(CGRectGetMidX(box)*_detectionOverlay.bounds.size.width,
+                             (1.0-CGRectGetMidY(box))*_detectionOverlay.bounds.size.height);
+    CGPoint inParent=[_detectionOverlay convertPoint:point toView:_detectionOverlay.superview];
+    // Controller independently checks connection, menu state and video bounds.
+    if (!_cursorHandler || !_cursorHandler(inParent)) { [self loseTracking]; return; }
+    _lockedObject=candidate;
 }
 
 // Poll only the latest finished result on the main thread: no queued UI
@@ -226,29 +375,41 @@ static CGImagePropertyOrientation NeuralSampleOrientation(CMSampleBufferRef samp
     NSArray *observations = @[];
     CGSize imageSize = CGSizeZero;
     NSString *status = nil;
+    CGRect roi=CGRectZero;
+    double frame=0;
     @synchronized (self) {
         if (!_detectionMode || !_wanted || _paused || _state == NeuralIdle || _state == NeuralStopping) {
             _detectionOverlay.hidden = YES;
             _detectionOverlay.observations = @[];
+            _detectionOverlay.trackedObject=nil;
+            _trackingButton.hidden=YES;
+            [self trackingReleased];
             return;
         }
+        roi=CGRectIsEmpty(_detectorAppliedROI)?_detectorROI:_detectorAppliedROI;
+        imageSize=_detectorImageSize;
         if (_state == NeuralStarting) status = @"Neural • autorisation iOS";
         else if (!NeuralEffectiveFPS(_target)) status = @"Neural • température critique";
         else if (_detectorError) status = @"Neural • erreur Core ML (voir diagnostic)";
         else if (!_detectorLastSuccess || CACurrentMediaTime()-_detectorLastSuccess > .5) status = @"Neural • attente d’images";
         else {
             observations = _detectorObservations ?: @[];
-            imageSize = _detectorImageSize;
+            frame=_detectorLastSuccess;
             double fps = _detectorIntervalSum > 0 ? _detectorIntervals/_detectorIntervalSum : 0;
             status = [NSString stringWithFormat:@"Neural • %.1f i/s • %.1f ms • %lu obj.",
                       fps,_detectorLastMS,(unsigned long)_detectorCount];
         }
     }
+    _trackingButton.hidden=!_trackingEnabled || _state!=NeuralRunning || !_cursorHandler;
+    [self updateTrackingWithObjects:observations frame:frame imageSize:imageSize roi:roi];
     BOOL redraw = _detectionOverlay.hidden || _detectionOverlay.observations != observations ||
+                  _detectionOverlay.trackedObject!=_lockedObject || !CGRectEqualToRect(_detectionOverlay.roi,roi) ||
                   !CGSizeEqualToSize(_detectionOverlay.imageSize,imageSize) ||
                   ![_detectionOverlay.status isEqualToString:status];
     if (redraw) {
         _detectionOverlay.observations = observations;
+        _detectionOverlay.trackedObject=_lockedObject;
+        _detectionOverlay.roi=roi;
         _detectionOverlay.imageSize = imageSize;
         _detectionOverlay.status = status;
         _detectionOverlay.hidden = NO;
@@ -268,6 +429,9 @@ static CGImagePropertyOrientation NeuralSampleOrientation(CMSampleBufferRef samp
         _detectionOverlayTimer = nil;
         _detectionOverlay.hidden = YES;
         _detectionOverlay.observations = @[];
+        _detectionOverlay.trackedObject=nil;
+        _trackingButton.hidden=YES;
+        [self trackingReleased];
         return;
     }
     if (!_detectionOverlayTimer) {
@@ -280,6 +444,7 @@ static CGImagePropertyOrientation NeuralSampleOrientation(CMSampleBufferRef samp
         [NSRunLoop.mainRunLoop addTimer:_detectionOverlayTimer forMode:NSRunLoopCommonModes];
     }
     [_detectionOverlay.superview bringSubviewToFront:_detectionOverlay];
+    [_trackingButton.superview bringSubviewToFront:_trackingButton];
     [self refreshDetectionOverlay];
 }
 
@@ -294,15 +459,22 @@ static CGImagePropertyOrientation NeuralSampleOrientation(CMSampleBufferRef samp
     _detectorError = nil;
     _detectorObservations = nil;
     _detectorImageSize = CGSizeZero;
+    _detectorROI=NeuralConfiguredROI();
+    _detectorAppliedROI=CGRectZero;
     _detectorLastFrame = _detectorLastSuccess = _detectorIntervalSum = _detectorDuration = _detectorLastMS = 0;
     _detectorRuns = _detectorErrors = _detectorIntervals = _detectorCount = 0;
 }
 
 - (void)setPaused:(BOOL)paused {
     NSAssert(NSThread.isMainThread, @"Neural lifecycle must run on main thread");
+    if (paused) [self trackingReleased];
     @synchronized (self) {
         if (_paused != paused) {
             _paused = paused;
+            if (!paused) {
+                _detectorROI=NeuralConfiguredROI();
+                _detectorAppliedROI=CGRectZero;
+            }
             _hasPrevious = NO;
             // Preserve session totals, but exclude menu time from the cadence.
             _cadence = (NeuralCadence){0};
@@ -334,11 +506,13 @@ static CGImagePropertyOrientation NeuralSampleOrientation(CMSampleBufferRef samp
 }
 
 - (void)startWithTargetFPS:(NSUInteger)fps {
+    [self setTrackingEnabled:NO];
     [self startCaptureWithTargetFPS:fps modelURL:nil];
 }
 
 - (BOOL)startDetectionWithTargetFPS:(NSUInteger)fps {
     NSAssert(NSThread.isMainThread, @"Neural lifecycle must run on main thread");
+    [self setTrackingEnabled:NO];
     NSURL *url = NeuralCurrentModelURL();
     if (!url) return NO;
     return [self startCaptureWithTargetFPS:fps modelURL:url];
@@ -431,6 +605,8 @@ static CGImagePropertyOrientation NeuralSampleOrientation(CMSampleBufferRef samp
 - (void)stop {
     NSAssert(NSThread.isMainThread, @"Neural lifecycle must run on main thread");
     _wanted = NO;
+    _trackingEnabled=NO;
+    [self trackingReleased];
     @synchronized (self) {
         _accepting = NO;
         _generation++;
@@ -466,6 +642,7 @@ static CGImagePropertyOrientation NeuralSampleOrientation(CMSampleBufferRef samp
     VNCoreMLRequest *detectorRequest = nil;
     BOOL detectorLoadFailed = NO;
     CGImagePropertyOrientation orientation = kCGImagePropertyOrientationUp;
+    CGRect detectorROI=CGRectMake(0,0,1,1);
     @synchronized (self) {
         if (!_accepting || _paused) return;
         NSUInteger effective = NeuralEffectiveFPS(_target);
@@ -495,6 +672,7 @@ static CGImagePropertyOrientation NeuralSampleOrientation(CMSampleBufferRef samp
         detectorURL = _detectorURL;
         detectorRequest = _detectorRequest;
         detectorLoadFailed = _detectorLoadFailed;
+        detectorROI=_detectorROI;
         if (detectorURL) orientation = NeuralSampleOrientation(sample);
         doFeature = !_detectionMode && now - _lastFeature >= (effective <= 15 ? 1.0 : 0.5);
         if (doFeature) {
@@ -546,7 +724,8 @@ static CGImagePropertyOrientation NeuralSampleOrientation(CMSampleBufferRef samp
             VNCoreMLRequest *request = detectorRequest;
             NSError *detectorError = nil;
             BOOL detectorPerformed = NO, detectorOK = NO, loadFailed = NO;
-            NSArray<VNRecognizedObjectObservation *> *objects = nil;
+            NSArray<NeuralDetectedObject *> *objects = nil;
+            CGRect appliedROI=detectorROI;
             NSUInteger objectCount = 0;
             double detectorTime = 0;
             CGSize imageSize = CGSizeZero;
@@ -559,8 +738,27 @@ static CGImagePropertyOrientation NeuralSampleOrientation(CMSampleBufferRef samp
                 if (request) {
                     detectorPerformed = YES;
                     double started = CACurrentMediaTime();
-                    VNImageRequestHandler *handler = [[VNImageRequestHandler alloc] initWithCVPixelBuffer:buffer orientation:orientation options:@{}];
-                    detectorOK = [handler performRequests:@[request] error:&detectorError];
+                    VNImageRequestHandler *handler=nil;
+                    if (CGRectEqualToRect(detectorROI,CGRectMake(0,0,1,1))) {
+                        handler=[[VNImageRequestHandler alloc] initWithCVPixelBuffer:buffer orientation:orientation options:@{}];
+                    } else {
+                        // Explicit crop before Vision, rather than filtering full-screen detections.
+                        CIImage *oriented=[[CIImage imageWithCVPixelBuffer:buffer] imageByApplyingCGOrientation:orientation];
+                        CGRect extent=oriented.extent;
+                        CGRect desired=CGRectMake(extent.origin.x+detectorROI.origin.x*extent.size.width,
+                            extent.origin.y+detectorROI.origin.y*extent.size.height,detectorROI.size.width*extent.size.width,
+                            detectorROI.size.height*extent.size.height);
+                        CGRect crop=CGRectIntersection(extent,CGRectIntegral(desired));
+                        if (!CGRectIsNull(crop) && !CGRectIsEmpty(crop) && extent.size.width>0 && extent.size.height>0) {
+                            appliedROI=CGRectMake((crop.origin.x-extent.origin.x)/extent.size.width,
+                                (crop.origin.y-extent.origin.y)/extent.size.height,crop.size.width/extent.size.width,
+                                crop.size.height/extent.size.height);
+                            CIImage *image=[[oriented imageByCroppingToRect:crop] imageByApplyingTransform:
+                                CGAffineTransformMakeTranslation(-crop.origin.x,-crop.origin.y)];
+                            handler=[[VNImageRequestHandler alloc] initWithCIImage:image orientation:kCGImagePropertyOrientationUp options:@{}];
+                        }
+                    }
+                    detectorOK=handler && [handler performRequests:@[request] error:&detectorError];
                     detectorTime = CACurrentMediaTime()-started;
                     if (detectorOK) {
                         NSMutableArray *accepted = [NSMutableArray array];
@@ -573,9 +771,17 @@ static CGImagePropertyOrientation NeuralSampleOrientation(CMSampleBufferRef samp
                             }
                             VNRecognizedObjectObservation *object = result;
                             VNClassificationObservation *label = object.labels.firstObject;
-                            if (!label || !isfinite(label.confidence)) continue;
+                            NeuralOverlayRect mapped;
+                            if (!label || !isfinite(label.confidence) ||
+                                !NeuralROIMapRect(NeuralMathRect(appliedROI),NeuralMathRect(object.boundingBox),&mapped)) continue;
                             objectCount++;
-                            if (accepted.count < 64) [accepted addObject:object];
+                            if (accepted.count<64) {
+                                NeuralDetectedObject *item=[NeuralDetectedObject new];
+                                item.boundingBox=CGRectMake(mapped.x,mapped.y,mapped.width,mapped.height);
+                                item.label=label.identifier ?: @"objet";
+                                item.confidence=label.confidence;
+                                [accepted addObject:item];
+                            }
                         }
                         if (detectorOK) objects = [accepted copy];
                     }
@@ -603,6 +809,7 @@ static CGImagePropertyOrientation NeuralSampleOrientation(CMSampleBufferRef samp
                             self->_detectorCount = objectCount;
                             self->_detectorObservations = objects;
                             self->_detectorImageSize = imageSize;
+                            self->_detectorAppliedROI=appliedROI;
                             self->_detectorError = nil;
                         } else if (detectorPerformed || loadFailed) {
                             self->_detectorErrors++;
@@ -691,7 +898,9 @@ static CGImagePropertyOrientation NeuralSampleOrientation(CMSampleBufferRef samp
                 _detectorName ?: @"Modèle importé",fps,mean,_detectorLastMS,
                 (unsigned long)_detectorRuns,(unsigned long)_detectorErrors,(unsigned long)_detectorCount];
             if (_detectorError) [report appendFormat:@"\nErreur Core ML : %@",_detectorError];
-            [report appendString:@"\nRectangles à titre de diagnostic local, sans commande automatique."];
+            [report appendFormat:@"\nZone : %.0f × %.0f %% du cadre (rectangle bleu).",
+                _detectorROI.size.width*100,_detectorROI.size.height*100];
+            [report appendString:_trackingEnabled?@"\nTest curseur absolu : seulement pendant le maintien de Suivre.":@"\nMode détection : aucune commande automatique."];
         } else [report appendString:@"\nIA locale pré-entraînée (similarité visuelle). Aucun score de visée ni commande automatique."];
         return report;
     }

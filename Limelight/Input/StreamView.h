@@ -33,6 +33,8 @@
 
 #if !TARGET_OS_TV
 - (void) updateCursorLocation:(CGPoint)location isMouse:(BOOL)isMouse;
+// Absolute desktop pointer only. Reject points outside the video area.
+- (BOOL)sendNeuralCursorPoint:(CGPoint)location;
 #endif
 
 @end

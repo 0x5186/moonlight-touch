@@ -1,4 +1,5 @@
 #import <Foundation/Foundation.h>
+#import <CoreGraphics/CoreGraphics.h>
 
 @class UIImage, UIView;
 
@@ -8,9 +9,13 @@ NS_ASSUME_NONNULL_BEGIN
 @interface MoonlightNeuralCoach : NSObject
 - (void)startWithTargetFPS:(NSUInteger)fps;
 // Returns NO if there is no compiled model or the capture cannot start.
-// The live mode is opt-in and never sends input events.
+// The default live mode is read-only. Tracking is a separate opt-in mode.
 - (BOOL)startDetectionWithTargetFPS:(NSUInteger)fps;
 - (void)attachDetectionOverlayToView:(UIView *)view;
+// The callback receives a point in the attached view's coordinate system.
+// Return NO if the stream or absolute pointer destination is unavailable.
+- (void)setCursorHandler:(BOOL (^ _Nullable)(CGPoint location))handler;
+- (void)setTrackingEnabled:(BOOL)enabled;
 - (void)stop;
 - (void)setPaused:(BOOL)paused;
 - (NSString *)report;

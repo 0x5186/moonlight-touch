@@ -17,5 +17,22 @@ int main(void) {
     assert(!NeuralOverlayProject((NeuralOverlayRect){NAN, 0, .1, .1}, 800, 450, &r));
     assert(!NeuralOverlayProject((NeuralOverlayRect){0, 0, 0, .1}, 800, 450, &r));
     assert(!NeuralOverlayProject((NeuralOverlayRect){0, 0, .1, .1}, 800, 450, 0));
+    NeuralOverlayRect roi=NeuralROIFromPercent(60,40,50,25), mapped;
+    assert(near(roi.x,.2) && near(roi.y,.55) && near(roi.width,.6) && near(roi.height,.4));
+    assert(NeuralROIMapRect(roi,(NeuralOverlayRect){.25,.25,.5,.5},&mapped));
+    assert(near(mapped.x,.35) && near(mapped.y,.65) && near(mapped.width,.3) && near(mapped.height,.2));
+    assert(NeuralROIMapRect(roi,(NeuralOverlayRect){-.1,.9,.4,.4},&mapped));
+    assert(near(mapped.x,.2) && near(mapped.y,.91) && near(mapped.width,.18) && near(mapped.height,.04));
+    assert(!NeuralROIMapRect(roi,(NeuralOverlayRect){1.2,0,.2,.2},&mapped));
+    roi=NeuralROIFromPercent(60,60,100,0);
+    assert(near(roi.x,.4) && near(roi.y,.4));
+    roi=NeuralROIFromPercent(100,100,0,100);
+    assert(near(roi.x,0) && near(roi.y,0) && near(roi.width,1) && near(roi.height,1));
+    NeuralOverlayRect a={.2,.3,.2,.2}, b={.23,.31,.2,.2}, far={.8,.8,.2,.2};
+    assert(NeuralRectIoU(a,b)>.5);
+    assert(NeuralRectCanContinue(a,b));
+    assert(!NeuralRectCanContinue(a,far));
+    assert(!NeuralRectCanContinue(a,(NeuralOverlayRect){.2,.3,.02,.02}));
+    assert(NeuralRectCenterDistanceSquared(a,a)==0);
     return 0;
 }
