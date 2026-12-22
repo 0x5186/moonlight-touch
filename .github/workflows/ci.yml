@@ -17,8 +17,9 @@ permissions:
 jobs:
   build:
     name: Build (iOS)
-    # Match the runner used by the successful iPhone IPA workflow.
-    runs-on: macos-15-intel
+    # Try the Apple Silicon pool after repeated Intel runner allocation failures.
+    # The target remains a physical iPhone (iphoneos), not a simulator.
+    runs-on: macos-15
 
     steps:
       - name: Checkout
