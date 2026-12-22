@@ -249,6 +249,37 @@ def model_steps(spec):
             yield from model_steps(child)
 
 
+def coreml_confidence_width(features, name):
+    """Return a fixed confidence-channel dimension, including shape ranges."""
+    feature = next((f for f in features if f.name == name), None)
+    if feature is None or feature.type.WhichOneof('Type') != 'multiArrayType':
+        return None
+    array = feature.type.multiArrayType
+    if array.shape and array.shape[-1] > 0:
+        return int(array.shape[-1])
+    ranges = array.shapeRange.sizeRanges
+    if ranges and ranges[-1].lowerBound == ranges[-1].upperBound > 0:
+        return int(ranges[-1].lowerBound)
+    return None
+
+
+def verify_coreml_labels(nms_spec):
+    stage = nms_spec.nonMaximumSuppression
+    labels = list(stage.stringClassLabels.vector)
+    require(not stage.int64ClassLabels.vector, 'Les classes NMS numériques ne sont pas prises en charge.')
+    if labels == [CLASS_NAME]:
+        return 0
+    # Ultralytics pads MLProgram class scores with zeros to a multiple of 80
+    # and labels those placeholder channels with their numeric indices.
+    # https://github.com/ultralytics/ultralytics/issues/22309
+    expected = [CLASS_NAME] + [str(i) for i in range(1, 80)]
+    require(labels == expected, 'Liste des classes Core ML incompatible avec le détecteur humanoid.')
+    require(coreml_confidence_width(nms_spec.description.input, stage.confidenceInputFeatureName) == 80
+            and coreml_confidence_width(nms_spec.description.output, stage.confidenceOutputFeatureName) == 80,
+            'Remplissage Core ML incohérent : 80 colonnes de confiance attendues.')
+    return 79
+
+
 def verify_coreml(package):
     """Check exported metadata without requiring an Apple runtime on Linux."""
     import coremltools as ct
@@ -256,10 +287,12 @@ def verify_coreml(package):
     require(any(i.type.WhichOneof('Type') == 'imageType' for i in spec.description.input), 'Le modèle Core ML ne possède pas d’entrée image.')
     outputs = {o.name for o in spec.description.output}
     require({'confidence', 'coordinates'} <= outputs, 'Sorties Core ML incompatibles : confidence/coordinates absentes.')
-    nms = [s.nonMaximumSuppression for s in model_steps(spec) if s.WhichOneof('Type') == 'nonMaximumSuppression']
-    require(nms, 'Étape de détection NMS absente du paquet Core ML.')
-    require(any(list(stage.stringClassLabels.vector) == [CLASS_NAME] for stage in nms), 'La classe humanoid est absente du modèle Core ML.')
-    return {'image_input': True, 'outputs': sorted(outputs), 'nms': True, 'class': CLASS_NAME,
+    nms = [s for s in model_steps(spec) if s.WhichOneof('Type') == 'nonMaximumSuppression']
+    require(len(nms) == 1, 'Une seule étape de détection NMS est attendue dans le paquet Core ML.')
+    padding = verify_coreml_labels(nms[0])
+    if padding:
+        require(coreml_confidence_width(spec.description.output, 'confidence') == 80, 'Sortie confidence du pipeline incohérente avec le remplissage.')
+    return {'image_input': True, 'outputs': sorted(outputs), 'nms': True, 'class': CLASS_NAME, 'padding_labels': padding,
             'note': 'Vérification du format uniquement; Neural Studio doit encore compiler et tester le modèle.'}
 
 

@@ -112,7 +112,7 @@ Ajoute `--prepare-only` à cette commande pour seulement vérifier le ZIP.
 
 Chaque exécution crée un dossier unique dans `training/results/` (ignoré par Git). Une exécution complète réussie contient :
 
-- `Humanoid.mlpackage` : détecteur Core ML, avec classe humanoid et NMS intégré.
+- `Humanoid.mlpackage` : détecteur Core ML, avec classe humanoid et NMS intégré. Le validateur reconnaît aussi le remplissage technique documenté d’Ultralytics (79 étiquettes numériques supplémentaires et 80 canaux cohérents), sans supprimer de valeurs ni accepter de classes arbitraires.
 - `Humanoid-model.zip` : archive de transfert contenant le paquet Core ML uniquement.
 - `runs/train/weights/best.pt` : checkpoint PyTorch, à conserver sur le PC.
 - `dataset-report.json`, `test-metrics.json`, `coreml-validation.json` : diagnostics.

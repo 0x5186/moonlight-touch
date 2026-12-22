@@ -4,10 +4,11 @@ from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import patch
+from types import SimpleNamespace as NS
 import zipfile
 
 from PIL import Image
-from train_coreml import coco_box_to_yolo, prepare_dataset, export_detector, regroup_converted_images
+from train_coreml import coco_box_to_yolo, prepare_dataset, export_detector, regroup_converted_images, verify_coreml_labels
 
 
 def make_zip(path, *, category='humanoid', bad_box=False, rounding_box=False, duplicate=False, aug_overlap=False, shared_variants=False, traversal=False):
@@ -134,6 +135,38 @@ class PrepareTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,'non autorisé'):
                 prepare_dataset(z,root/'converted')
             self.assertFalse((root/'escape.txt').exists())
+
+class CoreMLLabelTests(unittest.TestCase):
+    @staticmethod
+    def layout(labels, width, numeric=(), output_width=None):
+        def feature(name, width, dynamic=False):
+            array = NS(shape=[] if dynamic else [100, width],
+                       shapeRange=NS(sizeRanges=[NS(lowerBound=0, upperBound=-1),
+                                                  NS(lowerBound=width, upperBound=width)]))
+            return NS(name=name, type=NS(WhichOneof=lambda _: 'multiArrayType', multiArrayType=array))
+        stage = NS(stringClassLabels=NS(vector=labels), int64ClassLabels=NS(vector=list(numeric)),
+                   confidenceInputFeatureName='scores', confidenceOutputFeatureName='confidence')
+        return NS(nonMaximumSuppression=stage,
+                  description=NS(input=[feature('scores', width)],
+                                 output=[feature('confidence', output_width or width, dynamic=True)]))
+    def test_single_class(self):
+        self.assertEqual(verify_coreml_labels(self.layout(['humanoid'],1)),0)
+    def test_documented_padding(self):
+        labels=['humanoid']+[str(i) for i in range(1,80)]
+        self.assertEqual(verify_coreml_labels(self.layout(labels,80)),79)
+    def test_reject_other_classes_and_malformed_padding(self):
+        labels=['humanoid']+[str(i) for i in range(1,80)]
+        for wrong in (['other'], ['humanoid','person'], labels[:-1], labels[:3]+['cat']+labels[4:]):
+            with self.subTest(labels=wrong):
+                with self.assertRaises(ValueError):
+                    verify_coreml_labels(self.layout(wrong,80))
+    def test_reject_inconsistent_dimensions(self):
+        labels=['humanoid']+[str(i) for i in range(1,80)]
+        for layout in (self.layout(labels,1), self.layout(labels,80,output_width=1),
+                       self.layout(labels,80,numeric=[0])):
+            with self.assertRaises(ValueError):
+                verify_coreml_labels(layout)
+
 
 class ExportOrchestrationTests(unittest.TestCase):
     def test_export_packages_verified_model_only(self):
