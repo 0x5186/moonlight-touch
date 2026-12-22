@@ -9,7 +9,7 @@ from types import SimpleNamespace as NS
 import zipfile
 
 from PIL import Image
-from train_coreml import coco_box_to_yolo, prepare_dataset, export_detector, regroup_converted_images, verify_coreml_labels, main
+from train_coreml import coco_box_to_yolo, prepare_dataset, export_detector, regroup_converted_images, verify_coreml_labels, backup_resume_checkpoint, main
 
 
 def make_zip(path, *, category='humanoid', bad_box=False, rounding_box=False, duplicate=False, aug_overlap=False, shared_variants=False, traversal=False):
@@ -160,6 +160,32 @@ class ModelSelectionTests(unittest.TestCase):
             with self.subTest(argv=argv), patch.object(sys,'argv',argv), self.assertRaises(SystemExit) as error:
                 main()
             self.assertEqual(error.exception.code,2)
+
+    def test_resume_requires_dataset_and_excludes_model(self):
+        for argv in (['train_coreml.py','--resume-from','last.pt'],
+                     ['train_coreml.py','own-images.zip','--resume-from','last.pt','--model','yolo11m.pt']):
+            with self.subTest(argv=argv), patch.object(sys,'argv',argv), self.assertRaises(SystemExit) as error:
+                main()
+            self.assertEqual(error.exception.code,2)
+
+    def test_resume_backup_and_dataset_mismatch(self):
+        with tempfile.TemporaryDirectory() as root:
+            trial=Path(root)/'old'
+            weights=trial/'runs'/'train'/'weights'
+            weights.mkdir(parents=True)
+            data_report={'class':'humanoid','splits':{'train':{'images':5}}}
+            (trial/'dataset-report.json').write_text(json.dumps(data_report))
+            (weights/'last.pt').write_bytes(b'last')
+            (weights/'best.pt').write_bytes(b'best')
+            output=Path(root)/'new'
+            output.mkdir()
+            backup=backup_resume_checkpoint(weights/'last.pt',output,data_report)
+            self.assertEqual(backup.read_bytes(),b'last')
+            self.assertEqual((backup.parent/'best.pt').read_bytes(),b'best')
+            (weights/'last.pt').write_bytes(b'changed')
+            self.assertEqual(backup.read_bytes(),b'last')
+            with self.assertRaises(ValueError):
+                backup_resume_checkpoint(weights/'last.pt',output,{'class':'other'})
 
     def test_reject_arbitrary_model_path(self):
         with patch.object(sys,'argv',['train_coreml.py','own-images.zip','--model','unknown.pt']):

@@ -112,6 +112,16 @@ bash training/train_wsl.sh "/mnt/c/Users/TON_NOM/Downloads/mon-dataset.zip" --mo
 
 La première utilisation de `--device 0` installe PyTorch 2.7.0 CUDA 12.6 et les dépendances dans un environnement séparé (téléchargement de plusieurs Gio). Les essais CPU ne sont pas modifiés. Le script contrôle CUDA avant l'entraînement et échoue explicitement s'il n'est pas disponible : aucun repli silencieux sur le CPU. L'évaluation du modèle utilise aussi le GPU ; l'export Core ML reste sur CPU. Sur une carte de 4 Gio de VRAM, commence avec un batch de 2 ; si une erreur CUDA « out of memory » se produit, réessaie avec `--batch 1`. Chaque commande démarre un nouvel essai, elle ne reprend pas un entraînement CPU interrompu. Ne lance pas les deux entraînements simultanément au moment de mesurer la vitesse.
 
+### Reprendre un entraînement interrompu
+
+Arrête d'abord l'ancien processus d'entraînement et vérifie que le fichier `runs/train/weights/last.pt` existe. Utilise le **même ZIP** et les mêmes options de regroupement et de résolution. Attention : ne charge jamais un checkpoint PyTorch inconnu.
+
+```bash
+bash training/train_wsl.sh "$DATASET" --resume-from "/chemin/vers/essai/runs/train/weights/last.pt" --group-variants --device 0 --imgsz 416 --batch 2 --output /chemin/vers/Neural-results-M-resume
+```
+
+Le script compare le rapport du dataset régénéré à celui de l'essai précédent, sauvegarde les poids et diagnostics d'origine dans `resume-backup`, et demande à Ultralytics de reprendre l'entraînement avec son optimiseur et son calendrier d'origine. Le nombre d'époques prévu vient du checkpoint, non d'une nouvelle option `--epochs`. Ultralytics peut réutiliser le dossier de l'ancien entraînement pour les journaux et les checkpoints ; la sauvegarde existe dans le nouveau dossier avant toute reprise. Le meilleur checkpoint final est copié dans le nouveau dossier, puis le test et l'export Core ML sont exécutés. La reprise CUDA réelle reste à vérifier sur la machine.
+
 ### Comparer YOLO11n et YOLO11m
 
 L'option `--model yolo11m.pt` choisit l'architecture medium pour un nouvel entraînement sur des images autorisées. Le choix sans option reste YOLO11n. Le checkpoint nano existant reste intact et chaque essai possède un dossier séparé. YOLO11m est nettement plus lourd : malgré l'export Core ML NMS en FP16 par défaut, sa latence et sa consommation sur iPhone doivent être mesurées sur images fixes.

@@ -331,6 +331,25 @@ def export_detector(checkpoint, output, imgsz):
     print(f'\nModèle : {package}\nArchive de transfert vers Fichiers : {transfer}', flush=True)
 
 
+def backup_resume_checkpoint(checkpoint, output, data_report):
+    """Preserve the interrupted run before letting Ultralytics resume it."""
+    checkpoint = Path(checkpoint).resolve()
+    require(checkpoint.name == 'last.pt' and checkpoint.is_file() and checkpoint.stat().st_size > 0,
+            'La reprise nécessite le last.pt local et non vide de ton propre entraînement.')
+    require(checkpoint.parent.name == 'weights', 'Choisis le last.pt dans le dossier weights de cet essai.')
+    run = checkpoint.parent.parent
+    previous_report = run.parent.parent/'dataset-report.json'
+    require(previous_report.is_file(), 'Rapport du dataset précédent introuvable ; utilise un checkpoint créé par cet outil.')
+    require(json.loads(previous_report.read_text(encoding='utf-8')) == data_report,
+            'Le rapport du dataset ne correspond pas à celui de l’essai précédent. Utilise le même ZIP et les mêmes options de regroupement.')
+    backup = output/'resume-backup'
+    backup.mkdir(exist_ok=False)
+    for source in (checkpoint, checkpoint.parent/'best.pt', run/'args.yaml', run/'results.csv', previous_report):
+        if source.is_file():
+            shutil.copy2(source, backup/source.name)
+    print(f'Sauvegarde de l’essai précédent : {backup}', flush=True)
+    return backup/'last.pt'
+
 def train_detector(yaml, output, args, data_report):
     YOLO = local_ultralytics(output)
     import torch
@@ -342,17 +361,49 @@ def train_detector(yaml, output, args, data_report):
     else:
         print('Entraînement CPU', flush=True)
     os.chdir(output)  # downloaded initial weights stay in the ignored run folder
-    print(f'Modèle initial : {args.model}', flush=True)
-    model = YOLO(args.model)
-    model.train(data=str(yaml), epochs=args.epochs, imgsz=args.imgsz, batch=args.batch, device=args.device, workers=0,
-                project=str(output/'runs'), name='train', exist_ok=False, seed=42, deterministic=True, patience=10)
-    best = output/'runs'/'train'/'weights'/'best.pt'
+    model_label = args.model
+    if args.resume_from:
+        backup = backup_resume_checkpoint(args.resume_from, output, data_report)
+        # Only load a local checkpoint from the user's interrupted run.
+        model = YOLO(str(backup))
+        ckpt = model.ckpt or {}
+        completed_epoch = ckpt.get('epoch')
+        saved_args = ckpt.get('train_args') or {}
+        total_epochs = int(saved_args.get('epochs', 0))
+        require(isinstance(completed_epoch, int) and 0 <= completed_epoch < total_epochs-1 and ckpt.get('optimizer') is not None,
+                'Checkpoint déjà terminé ou incomplet : la reprise exacte de l’optimiseur n’est pas possible.')
+        names = model.names
+        require((list(names.values()) if isinstance(names, dict) else list(names)) == [CLASS_NAME],
+                'Le checkpoint ne correspond pas à la classe humanoid.')
+        require(int(saved_args.get('imgsz', 0)) == args.imgsz,
+                'Utilise la même résolution --imgsz que lors de l’entraînement initial.')
+        model_label = Path(str(saved_args.get('model', 'last.pt'))).name
+        print(f'Reprise de l’epoch {completed_epoch+2}/{total_epochs} (état optimiseur conservé)', flush=True)
+        # The old temporary data path may no longer exist. Ultralytics resume
+        # keeps the saved schedule and can update the data/device/batch paths.
+        model.train(resume=True, data=str(yaml), imgsz=args.imgsz, batch=args.batch, device=args.device)
+        trainer_best = Path(model.trainer.best)
+        previous_best = backup.parent/'best.pt'
+        best = trainer_best if trainer_best.is_file() else previous_best
+        require(best.is_file(), 'Reprise terminée sans best.pt exploitable.')
+        # Make the newly created results folder self-contained for export.
+        resumed_best = output/'runs'/'train'/'weights'/'best.pt'
+        resumed_best.parent.mkdir(parents=True, exist_ok=True)
+        if best.resolve() != resumed_best.resolve():
+            shutil.copy2(best, resumed_best)
+        best = resumed_best
+    else:
+        print(f'Modèle initial : {args.model}', flush=True)
+        model = YOLO(args.model)
+        model.train(data=str(yaml), epochs=args.epochs, imgsz=args.imgsz, batch=args.batch, device=args.device, workers=0,
+                    project=str(output/'runs'), name='train', exist_ok=False, seed=42, deterministic=True, patience=10)
+        best = output/'runs'/'train'/'weights'/'best.pt'
     require(best.is_file(), 'Entraînement terminé sans checkpoint best.pt.')
     print(f'Checkpoint conservé : {best}', flush=True)
     trained = YOLO(str(best))
     metrics = trained.val(data=str(yaml), split='test', imgsz=args.imgsz, batch=args.batch, device=args.device, workers=0,
                           project=str(output/'runs'), name='test', exist_ok=False, plots=False)
-    report = {'model': args.model, 'device': args.device, 'test_images': data_report['splits']['test']['images'], 'test_boxes': data_report['splits']['test']['boxes'],
+    report = {'model': model_label, 'device': args.device, 'test_images': data_report['splits']['test']['images'], 'test_boxes': data_report['splits']['test']['boxes'],
               'map50': float(metrics.box.map50), 'map50_95': float(metrics.box.map),
               'warning': 'Résultats sur le jeu de test fourni; vérifier aussi de nouvelles sessions indépendantes.'}
     (output/'test-metrics.json').write_text(json.dumps(report, ensure_ascii=False, indent=2)+'\n', encoding='utf-8')
@@ -376,7 +427,10 @@ def main():
     parser.add_argument('--prepare-only', action='store_true', help='Valider et convertir sans installer ou exécuter YOLO')
     parser.add_argument('--group-variants', action='store_true', help='Regrouper les variantes d’une source dans le même split, sans modifier le ZIP; préserve les images de test.')
     parser.add_argument('--export-only', type=Path, help='Réexporter un best.pt local produit par cette procédure (fichier de confiance uniquement)')
+    parser.add_argument('--resume-from', type=Path, help='Reprendre un last.pt local de confiance créé par cette procédure ; même ZIP et même regroupement')
     args = parser.parse_args()
+    if args.resume_from and (args.export_only or args.prepare_only or args.model or not args.dataset):
+        parser.error('--resume-from exige le même dataset ZIP, sans --model, --export-only ni --prepare-only')
     if args.export_only and (args.dataset or args.prepare_only or args.group_variants or args.model):
         parser.error('--export-only ne doit pas être combiné avec le dataset, --prepare-only, --group-variants ou --model')
     if args.device == '0' and (args.prepare_only or args.export_only):
