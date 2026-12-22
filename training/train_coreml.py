@@ -26,6 +26,7 @@ import zipfile
 from PIL import Image
 
 CLASS_NAME = 'humanoid'
+TRAIN_MODELS = ('yolo11n.pt', 'yolo11m.pt')
 MAX_ARCHIVE_BYTES = 2 * 1024**3
 MAX_ENTRY_BYTES = 50 * 1024**2
 MAX_ENTRIES = 25_000
@@ -335,7 +336,8 @@ def train_detector(yaml, output, args, data_report):
     import torch
     torch.set_num_threads(max(1, min(4, os.cpu_count() or 1)))
     os.chdir(output)  # downloaded initial weights stay in the ignored run folder
-    model = YOLO('yolo11n.pt')
+    print(f'Modèle initial : {args.model}', flush=True)
+    model = YOLO(args.model)
     model.train(data=str(yaml), epochs=args.epochs, imgsz=args.imgsz, batch=args.batch, device='cpu', workers=0,
                 project=str(output/'runs'), name='train', exist_ok=False, seed=42, deterministic=True, patience=10)
     best = output/'runs'/'train'/'weights'/'best.pt'
@@ -344,7 +346,7 @@ def train_detector(yaml, output, args, data_report):
     trained = YOLO(str(best))
     metrics = trained.val(data=str(yaml), split='test', imgsz=args.imgsz, batch=args.batch, device='cpu', workers=0,
                           project=str(output/'runs'), name='test', exist_ok=False, plots=False)
-    report = {'test_images': data_report['splits']['test']['images'], 'test_boxes': data_report['splits']['test']['boxes'],
+    report = {'model': args.model, 'test_images': data_report['splits']['test']['images'], 'test_boxes': data_report['splits']['test']['boxes'],
               'map50': float(metrics.box.map50), 'map50_95': float(metrics.box.map),
               'warning': 'Résultats sur le jeu de test fourni; vérifier aussi de nouvelles sessions indépendantes.'}
     (output/'test-metrics.json').write_text(json.dumps(report, ensure_ascii=False, indent=2)+'\n', encoding='utf-8')
@@ -356,6 +358,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('dataset', nargs='?', help='ZIP COCO mono-classe humanoid')
     parser.add_argument('--output', type=Path, default=Path(__file__).resolve().parent/'results', help='Dossier parent des essais')
+    parser.add_argument('--model', choices=TRAIN_MODELS, help='Architecture initiale pour les images fixes (par défaut : yolo11n.pt)')
     parser.add_argument('--epochs', type=int, default=30)
     parser.add_argument('--imgsz', type=int, default=416)
     parser.add_argument('--batch', type=int, default=4)
@@ -363,8 +366,9 @@ def main():
     parser.add_argument('--group-variants', action='store_true', help='Regrouper les variantes d’une source dans le même split, sans modifier le ZIP; préserve les images de test.')
     parser.add_argument('--export-only', type=Path, help='Réexporter un best.pt local produit par cette procédure (fichier de confiance uniquement)')
     args = parser.parse_args()
-    if args.export_only and (args.dataset or args.prepare_only or args.group_variants):
-        parser.error('--export-only ne doit pas être combiné avec le dataset, --prepare-only ou --group-variants')
+    if args.export_only and (args.dataset or args.prepare_only or args.group_variants or args.model):
+        parser.error('--export-only ne doit pas être combiné avec le dataset, --prepare-only, --group-variants ou --model')
+    args.model = args.model or TRAIN_MODELS[0]
     if not args.export_only and not args.dataset:
         parser.error('Indique le ZIP COCO')
     if not 1 <= args.epochs <= 500 or not 1 <= args.batch <= 32 or args.imgsz < 320 or args.imgsz > 640 or args.imgsz%32:
