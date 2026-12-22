@@ -327,17 +327,20 @@ typedef NS_ENUM(NSInteger, TouchMenuPage) {
         }
         if (full) [main addObject:[self item:@"profiles" title:@"Profils" detail:@"Sauvegarder et charger tes configurations." kind:@"link"]];
         return @[[self group:@"Contrôles" rows:main],
-                 [self group:@"Moonlight Neural" rows:@[[self item:@"neural" title:@"Analyse vidéo (expérimental)" detail:@"Coach local, volontaire et sans modification des contrôles." kind:@"link"]]],
+                 [self group:@"Moonlight Neural" rows:@[[self item:@"neural" title:@"Analyse vidéo et détection" detail:@"Core ML local, sans modification des contrôles." kind:@"link"]]],
                  [self group:@"Session" rows:@[[self item:@"disconnect" title:@"Déconnexion" detail:@"Arrêter le streaming." kind:@"danger"]]]];
     }
     if (self.page==TouchMenuNeural) {
         BOOL preview=[self.neuralCoach isPreviewEnabled];
         return @[
+            [self group:@"Détection Core ML · V0.5" rows:@[
+                [self item:@"neuralDetect30" title:@"Activer la détection · 30 i/s" detail:@"Utilise le modèle importé dans Neural Studio. Rectangles et mesures en direct, sans envoyer de commandes au PC." kind:@"link"],
+                [self item:@"neuralDetect15" title:@"Activer la détection · 15 i/s" detail:@"Mode de test à charge réduite. Cadence réelle variable." kind:@"link"]]],
             [self group:@"Analyse locale" rows:@[
                 [self item:@"neural30" title:@"Démarrer / passer à 30 i/s" detail:@"Mode recommandé. Capture de l’écran de Moonlight après autorisation iOS." kind:@"link"],
                 [self item:@"neural60" title:@"Démarrer / passer à 60 i/s" detail:@"Mode performance expérimental. Cadence réelle variable." kind:@"link"],
-                [self item:@"neuralStop" title:@"Arrêter l’analyse" detail:@"Libère la capture. Aucun enregistrement ni envoi de vidéo." kind:@"danger"]]],
-            [self group:@"Diagnostic" rows:@[[self item:@"neuralReport" title:@"Mesures de la session · V0.2" detail:[self.neuralCoach report] kind:@"info"]]],
+                [self item:@"neuralStop" title:@"Arrêter l’analyse et la détection" detail:@"Libère la capture. Aucun enregistrement ni envoi de vidéo." kind:@"danger"]]],
+            [self group:@"Diagnostic" rows:@[[self item:@"neuralReport" title:@"Mesures de la session · V0.5" detail:[self.neuralCoach report] kind:@"info"]]],
             [self group:@"Aperçu local" rows:@[
                 [self item:@"neuralPreviewToggle" title:preview?@"Désactiver l’aperçu":@"Activer l’aperçu" detail:@"Une miniature en niveaux de gris en mémoire, sans sauvegarde. Désactivée par défaut." kind:@"link"],
                 [self item:@"neuralPreviewImage" title:@"Dernière image analysée" detail:preview?@"Après activation, reprends le jeu quelques secondes puis reviens ici. L’image est figée pendant le menu.":@"Active l’aperçu pour vérifier le contenu effectivement capturé." kind:@"info"]]]
@@ -708,7 +711,7 @@ typedef NS_ENUM(NSInteger, TouchMenuPage) {
         [self.neuralCoach setPreviewEnabled:![self.neuralCoach isPreviewEnabled]];
         [self reloadPage];
     }
-    else if ([key isEqualToString:@"neural30"] || [key isEqualToString:@"neural60"] || [key isEqualToString:@"neuralStop"]) { if (self.finish) self.finish(key); }
+    else if ([key isEqualToString:@"neural30"] || [key isEqualToString:@"neural60"] || [key isEqualToString:@"neuralStop"] || [key isEqualToString:@"neuralDetect30"] || [key isEqualToString:@"neuralDetect15"]) { if (self.finish) self.finish(key); }
     else if ([key hasPrefix:@"profile:"]) [self openProfile:[key substringFromIndex:8]];
     else if ([key isEqualToString:@"newProfile"]) [self editProfileName:nil];
     else if (self.page==TouchMenuProfile) [self performProfileAction:key];
@@ -940,6 +943,9 @@ typedef NS_ENUM(NSInteger, TouchMenuPage) {
     [self.view addSubview:_stageLabel];
     [self.view addSubview:_spinner];
     [self.view addSubview:_tipLabel];
+#if !TARGET_OS_TV
+    [_neuralCoach attachDetectionOverlayToView:self.view];
+#endif
 }
 
 - (UIView *)viewForZoomingInScrollView:(UIScrollView *)scrollView {
@@ -1166,6 +1172,15 @@ typedef NS_ENUM(NSInteger, TouchMenuPage) {
             if ([action isEqualToString:@"hud"]) [strongSelf->_streamView beginHUDEditing];
             else if ([action isEqualToString:@"bindings"]) [strongSelf showMNKBindingsPage:0];
             else if ([action isEqualToString:@"neuralStop"]) [strongSelf stopNeuralCoach];
+            else if ([action isEqualToString:@"neuralDetect30"] || [action isEqualToString:@"neuralDetect15"]) {
+                BOOL ready = strongSelf->_neuralStreamReady && UIApplication.sharedApplication.applicationState==UIApplicationStateActive;
+                if (!ready || ![strongSelf->_neuralCoach startDetectionWithTargetFPS:[action isEqualToString:@"neuralDetect15"]?15:30]) {
+                    NSString *message = ready ? @"Vérifie qu’un modèle Core ML est importé dans Neural Studio et que la capture n’est pas occupée. Tu peux arrêter l’analyse, puis réessayer." : @"Attends la connexion du stream avant d’activer la détection.";
+                    UIAlertController *notice=[UIAlertController alertControllerWithTitle:@"Moonlight Neural" message:message preferredStyle:UIAlertControllerStyleAlert];
+                    [notice addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
+                    [strongSelf presentViewController:notice animated:YES completion:nil];
+                }
+            }
             else if ([action isEqualToString:@"neural30"] || [action isEqualToString:@"neural60"]) {
                 if (strongSelf->_neuralStreamReady && UIApplication.sharedApplication.applicationState==UIApplicationStateActive) {
                     [strongSelf->_neuralCoach setPaused:NO];

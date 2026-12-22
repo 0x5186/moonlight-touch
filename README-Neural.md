@@ -1,12 +1,29 @@
-# Moonlight Neural — prototype 0.4 (iOS)
+# Moonlight Neural — prototype 0.5 (iOS)
 
-This experimental, opt-in, read-only module measures the local video presentation pipeline for a coaching feature in a user's own training game. It does not send game inputs, track targets, or change aim. Existing Moonlight streaming, HUD, controller profiles and Sunshine compatibility are unchanged.
+This experimental, opt-in, read-only module measures the local video presentation pipeline for a coaching feature in a user's own training game. It does not send game inputs, maintain object identities, or change aim. Existing Moonlight streaming, HUD, controller profiles and Sunshine compatibility are unchanged.
+
+## New in 0.5: live Core ML detection (read-only)
+
+1. Import a Vision-compatible object detector into Neural Studio and validate it on a still image.
+2. Connect to your own training scene or desktop, then swipe from the left edge → Moonlight Neural → **Analyse vidéo et détection**.
+3. Choose **Activer la détection · 30 i/s** (or 15 i/s for a lower-load trial) and grant ReplayKit consent if iOS prompts.
+4. The overlay displays the detector's latest normalized boxes, labels and confidence, plus measured successful inference cadence, last inference time and the object count. The menu's diagnostic also reports mean inference time, successes and failures. The model is loaded once per activation from the same private compiled file used by Studio. Stop via **Arrêter l’analyse et la détection** to release capture.
+
+This is an experimental visualization, not an object identity tracker or an input feature. All recognized model categories can be shown; at most 64 boxes are rendered. If you have imported a model with a single custom class such as `humanoid`, only the categories it was trained to recognize can be detected. There is no mouse, controller, keyboard or target-selection integration.
+
+Detection reuses the existing ReplayKit app-screen sampler, not the decoder's original pixels. It uses the same Vision ScaleFill preprocessing as Studio and respects the existing thermal/low-power cap. The serial worker drops new samples while busy, does not queue every frame, and skips the feature-print/OCR requests during detection. The overlay is non-interactive; it displays only fresh observations, hides during menus or disconnect, and refuses to draw boxes if the oriented capture and full-screen view do not match in aspect. Because ReplayKit captures app presentation, the diagnostic may also see its own boxes or the HUD; on-device testing is necessary. No frames are saved or uploaded by this mode.
+
+Device validation (iPhone):
+- Import and test a model in Studio first. In a normal non-HDR stream, activate detection and compare displayed objects and rectangle alignment to the still-image results.
+- Move the test objects, remove all objects, switch between 15/30 i/s, enter the menu, background/resume, then stop or disconnect. Old boxes must disappear; normal mouse/controller/touch input must be unaffected.
+- Check confidence, measured cadence, latency, errors and stream smoothness. Test absent model, consent refusal, an incompatible model, landscape orientation and Low Power Mode. If the screen capture is blank, misaligned, or slows down streaming, stop detection and report the device diagnostic.
+- Verify that legacy 30/60 i/s diagnostic and offline Studio remain functional after switching modes.
 
 ## New in 0.4: install a real Core ML detector
 
 Neural Studio supports a local `.mlmodel` or `.mlpackage` (up to 150 MiB). For a real downloadable **general-purpose** detector, use Apple's [YOLOv3TinyFP16.mlmodel (17.7 MB)](https://ml-assets.apple.com/coreml/models/Image/ObjectDetection/YOLOv3Tiny/YOLOv3TinyFP16.mlmodel) from its [Core ML Models catalogue](https://developer.apple.com/machine-learning/models/). The model is not embedded in this repository or downloaded automatically. Save it in Files, open Moonlight's home-screen Neural Studio, import/replace the Core ML model, wait for the local compilation and validation, then choose a still image.
 
-The Studio preserves the previous model on failure, stores the compiled model privately across launches and accepts only Vision-compatible object detection outputs (`VNRecognizedObjectObservation`). It displays only the generic categories `person`, `human`, `humanoid`, `people`, and `mannequin` on a manually selected image. Raw YOLO tensors/classifiers need a different export with compatible object-detection outputs; they are not silently treated as detections. General-purpose COCO models are not guaranteed to recognize game art. No live stream, aim correction, input control or overlay is connected to this detector. The ZIP dataset continues to be stored separately; training happens outside the app.
+The Studio preserves the previous model on failure, stores the compiled model privately across launches and accepts only Vision-compatible object detection outputs (`VNRecognizedObjectObservation`). It displays only the generic categories `person`, `human`, `humanoid`, `people`, and `mannequin` on a manually selected image. Raw YOLO tensors/classifiers need a different export with compatible object-detection outputs; they are not silently treated as detections. General-purpose COCO models are not guaranteed to recognize game art. In V0.4 this detector was offline-only; V0.5 adds an opt-in live diagnostic overlay without input control. The ZIP dataset continues to be stored separately; training happens outside the app.
 
 Device validation: import the Apple model, verify a still photo containing a person and one without people, restart Studio, verify the model stays selected, attempt an incompatible model, verify an unsuccessful import preserves the previous model, then remove it to revert to built-in Vision.
 
@@ -45,4 +62,4 @@ ReplayKit gives us local app video samples, not the original compressed network 
 From the repository root: \`cc -std=c11 -Wall -Wextra -Werror tests/NeuralCadenceTests.c -o neural-cadence-test && ./neural-cadence-test\`
 
 ## Scope / next phase
-This version includes Apple's pretrained general-image representation model, not a custom trained neural game model. No custom weights, target detector, or aim score are included. Gameplay coaching needs representative authorized footage from the user's training mode and validated labels before adding a game-specific Core ML inference stage. The first step is confirming that the iPhone can provide valid samples without noticeably degrading normal streaming.
+The original diagnostics include Apple's pretrained general-image representation model; V0.5 also accepts a user-imported detector for live visualization. No weights are bundled, and no aim score or input automation is included. The live detector needs representative authorized footage from the user's training mode and validated labels; a successful import alone does not establish accuracy or runtime performance. The first step is confirming that the iPhone can provide valid samples without noticeably degrading normal streaming.

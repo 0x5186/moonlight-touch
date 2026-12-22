@@ -39,6 +39,11 @@ jobs:
           cc -std=c11 -Wall -Wextra -Werror tests/NeuralCadenceTests.c -o "${RUNNER_TEMP}/neural-cadence-test"
           "${RUNNER_TEMP}/neural-cadence-test"
 
+      - name: Test Neural overlay geometry
+        run: |
+          cc -std=c11 -Wall -Wextra -Werror tests/NeuralOverlayMathTests.c -lm -o "${RUNNER_TEMP}/neural-overlay-test"
+          "${RUNNER_TEMP}/neural-overlay-test"
+
       - name: Build Debug (iPhone)
         run: |
           xcodebuild -project Moonlight.xcodeproj -scheme Moonlight \

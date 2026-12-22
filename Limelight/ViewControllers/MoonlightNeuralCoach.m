@@ -1,5 +1,8 @@
 #import "MoonlightNeuralCoach.h"
 #import "NeuralCadence.h"
+#import "NeuralModelAccess.h"
+#import "NeuralOverlayMath.h"
+#import <ImageIO/ImageIO.h>
 #import <UIKit/UIKit.h>
 #import <CoreGraphics/CoreGraphics.h>
 #import <ReplayKit/ReplayKit.h>
@@ -76,12 +79,91 @@ static NSUInteger NeuralEffectiveFPS(NSUInteger target) {
     return info.lowPowerModeEnabled ? MIN(target, 15) : target;
 }
 
+// ReplayKit may attach an EXIF orientation. If absent, use the buffer as
+// delivered; the overlay below rejects an aspect-ratio mismatch.
+static CGImagePropertyOrientation NeuralSampleOrientation(CMSampleBufferRef sample) {
+    CFTypeRef value = CMGetAttachment(sample, (__bridge CFStringRef)RPVideoSampleOrientationKey, NULL);
+    if (value && CFGetTypeID(value) == CFNumberGetTypeID()) {
+        NSInteger orientation = [(__bridge NSNumber *)value integerValue];
+        if (orientation >= 1 && orientation <= 8) return (CGImagePropertyOrientation)orientation;
+    }
+    return kCGImagePropertyOrientationUp;
+}
+
+@interface NeuralDetectionOverlay : UIView
+@property (nonatomic) CGSize imageSize;
+@property (nonatomic, copy) NSArray<VNRecognizedObjectObservation *> *observations;
+@property (nonatomic, copy) NSString *status;
+@end
+
+@implementation NeuralDetectionOverlay
+- (void)drawRect:(CGRect)dirtyRect {
+    CGContextRef context = UIGraphicsGetCurrentContext();
+    if (!context) return;
+    CGFloat width = self.bounds.size.width, height = self.bounds.size.height;
+    // The sample is of the complete app, not the original video texture.
+    // Avoid drawing misplaced boxes in a non-full-screen or rotated window.
+    UIWindow *window = self.window;
+    CGRect windowRect = window ? [self convertRect:self.bounds toView:window] : CGRectZero;
+    CGRect windowBounds = window ? window.bounds : CGRectZero;
+    BOOL fullScreen = window && fabs(windowRect.origin.x - windowBounds.origin.x) <= 2 &&
+        fabs(windowRect.origin.y - windowBounds.origin.y) <= 2 &&
+        fabs(windowRect.size.width - windowBounds.size.width) <= 2 &&
+        fabs(windowRect.size.height - windowBounds.size.height) <= 2;
+    BOOL aligned = fullScreen && NeuralOverlayAspectMatches(self.imageSize.width, self.imageSize.height, width, height);
+    UIColor *green = [UIColor colorWithRed:.25 green:1 blue:.58 alpha:1];
+    NSDictionary *labelAttributes = @{NSFontAttributeName:[UIFont boldSystemFontOfSize:11],
+                                      NSForegroundColorAttributeName:UIColor.whiteColor};
+    if (aligned) {
+        [green setStroke];
+        CGContextSetLineWidth(context, 1.5);
+        for (VNRecognizedObjectObservation *object in self.observations) {
+            CGRect box = object.boundingBox;
+            NeuralOverlayRect rect;
+            if (!NeuralOverlayProject((NeuralOverlayRect){box.origin.x,box.origin.y,box.size.width,box.size.height},
+                                      width,height,&rect)) continue;
+            CGRect projected = CGRectMake(rect.x,rect.y,rect.width,rect.height);
+            CGContextStrokeRect(context, projected);
+            VNClassificationObservation *label = object.labels.firstObject;
+            NSString *text = [NSString stringWithFormat:@"%@ %.0f%%", label.identifier ?: @"objet", label.confidence*100.0];
+            CGSize size = [text sizeWithAttributes:labelAttributes];
+            CGFloat labelWidth = MIN(size.width + 8, width);
+            CGFloat x = MIN(MAX(0,rect.x),MAX(0,width-labelWidth));
+            CGFloat y = MAX(0,rect.y-size.height-4);
+            [[UIColor colorWithWhite:0 alpha:.75] setFill];
+            CGContextFillRect(context, CGRectMake(x,y,labelWidth,size.height+4));
+            [text drawInRect:CGRectMake(x+4,y+2,MAX(0,labelWidth-8),size.height) withAttributes:labelAttributes];
+        }
+    }
+    NSString *status = self.status ?: @"Neural";
+    if (self.imageSize.width > 0 && !aligned) status = [status stringByAppendingString:@" • cadrage incompatible"];
+    UIEdgeInsets safe = self.safeAreaInsets;
+    CGFloat x = safe.left + 8, y = safe.top + 6;
+    CGFloat available = MAX(0,width-x-safe.right-8);
+    CGSize size = [status sizeWithAttributes:labelAttributes];
+    CGFloat statusWidth = MIN(available,size.width+12);
+    if (statusWidth > 12) {
+        [[UIColor colorWithWhite:0 alpha:.7] setFill];
+        CGContextFillRect(context,CGRectMake(x,y,statusWidth,size.height+8));
+        [status drawInRect:CGRectMake(x+6,y+4,statusWidth-12,size.height) withAttributes:labelAttributes];
+    }
+}
+@end
+
+@interface MoonlightNeuralCoach ()
+- (BOOL)startCaptureWithTargetFPS:(NSUInteger)fps modelURL:(NSURL *)modelURL;
+- (void)refreshDetectionOverlay;
+- (void)updateDetectionOverlayTimer;
+@end
+
 @implementation MoonlightNeuralCoach {
     dispatch_queue_t _analysisQueue;
     // Main-thread state.
     NeuralCaptureState _state;
     BOOL _wanted;
     NSString *_error;
+    NeuralDetectionOverlay *_detectionOverlay;
+    NSTimer *_detectionOverlayTimer;
     // Protected by @synchronized(self): capture gates and statistics.
     BOOL _accepting, _paused, _busy, _hasPrevious;
     NSUInteger _generation, _target, _received, _processed, _busyDrops, _unsupported, _ocrCount, _ocrRuns;
@@ -100,6 +182,17 @@ static NSUInteger NeuralEffectiveFPS(NSUInteger target) {
     NSUInteger _receivedIntervals, _processedIntervals;
     NSUInteger _motionSamples;
     uint8_t _previous[NeuralGridCount];
+    // Protected by the same capture lock. The request itself is used only
+    // by the single serial analysis worker, and the model is loaded lazily.
+    BOOL _detectionMode, _detectorLoadFailed;
+    NSURL *_detectorURL;
+    NSString *_detectorName, *_detectorError;
+    VNCoreMLRequest *_detectorRequest;
+    NSArray<VNRecognizedObjectObservation *> *_detectorObservations;
+    CGSize _detectorImageSize;
+    double _detectorLastFrame, _detectorLastSuccess, _detectorIntervalSum, _detectorDuration, _detectorLastMS;
+    NSUInteger _detectorRuns, _detectorErrors, _detectorIntervals, _detectorCount;
+
 }
 
 - (instancetype)init {
@@ -110,7 +203,103 @@ static NSUInteger NeuralEffectiveFPS(NSUInteger target) {
     return self;
 }
 
+- (void)attachDetectionOverlayToView:(UIView *)view {
+    NSAssert(NSThread.isMainThread, @"Overlay lifecycle must run on main thread");
+    [_detectionOverlay removeFromSuperview];
+    _detectionOverlay = [[NeuralDetectionOverlay alloc] initWithFrame:view.bounds];
+    _detectionOverlay.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    _detectionOverlay.backgroundColor = UIColor.clearColor;
+    _detectionOverlay.opaque = NO;
+    _detectionOverlay.contentMode = UIViewContentModeRedraw;
+    _detectionOverlay.userInteractionEnabled = NO;
+    _detectionOverlay.accessibilityElementsHidden = YES;
+    _detectionOverlay.hidden = YES;
+    [view addSubview:_detectionOverlay];
+    [self updateDetectionOverlayTimer];
+}
+
+// Poll only the latest finished result on the main thread: no queued UI
+// update per video frame, and no touches are intercepted by this overlay.
+- (void)refreshDetectionOverlay {
+    NSAssert(NSThread.isMainThread, @"Overlay must render on main thread");
+    if (!_detectionOverlay) return;
+    NSArray *observations = @[];
+    CGSize imageSize = CGSizeZero;
+    NSString *status = nil;
+    @synchronized (self) {
+        if (!_detectionMode || !_wanted || _paused || _state == NeuralIdle || _state == NeuralStopping) {
+            _detectionOverlay.hidden = YES;
+            _detectionOverlay.observations = @[];
+            return;
+        }
+        if (_state == NeuralStarting) status = @"Neural • autorisation iOS";
+        else if (!NeuralEffectiveFPS(_target)) status = @"Neural • température critique";
+        else if (_detectorError) status = @"Neural • erreur Core ML (voir diagnostic)";
+        else if (!_detectorLastSuccess || CACurrentMediaTime()-_detectorLastSuccess > .5) status = @"Neural • attente d’images";
+        else {
+            observations = _detectorObservations ?: @[];
+            imageSize = _detectorImageSize;
+            double fps = _detectorIntervalSum > 0 ? _detectorIntervals/_detectorIntervalSum : 0;
+            status = [NSString stringWithFormat:@"Neural • %.1f i/s • %.1f ms • %lu obj.",
+                      fps,_detectorLastMS,(unsigned long)_detectorCount];
+        }
+    }
+    BOOL redraw = _detectionOverlay.hidden || _detectionOverlay.observations != observations ||
+                  !CGSizeEqualToSize(_detectionOverlay.imageSize,imageSize) ||
+                  ![_detectionOverlay.status isEqualToString:status];
+    if (redraw) {
+        _detectionOverlay.observations = observations;
+        _detectionOverlay.imageSize = imageSize;
+        _detectionOverlay.status = status;
+        _detectionOverlay.hidden = NO;
+        [_detectionOverlay setNeedsDisplay];
+    }
+}
+
+- (void)updateDetectionOverlayTimer {
+    NSAssert(NSThread.isMainThread, @"Overlay lifecycle must run on main thread");
+    BOOL shouldRun;
+    @synchronized (self) {
+        shouldRun = _detectionOverlay && _detectionMode && _wanted && !_paused &&
+                    _state != NeuralIdle && _state != NeuralStopping;
+    }
+    if (!shouldRun) {
+        [_detectionOverlayTimer invalidate];
+        _detectionOverlayTimer = nil;
+        _detectionOverlay.hidden = YES;
+        _detectionOverlay.observations = @[];
+        return;
+    }
+    if (!_detectionOverlayTimer) {
+        __weak MoonlightNeuralCoach *weakSelf = self;
+        _detectionOverlayTimer = [NSTimer timerWithTimeInterval:1.0/30.0 repeats:YES block:^(NSTimer *timer) {
+            MoonlightNeuralCoach *coach = weakSelf;
+            if (coach) [coach refreshDetectionOverlay];
+            else [timer invalidate];
+        }];
+        [NSRunLoop.mainRunLoop addTimer:_detectionOverlayTimer forMode:NSRunLoopCommonModes];
+    }
+    [_detectionOverlay.superview bringSubviewToFront:_detectionOverlay];
+    [self refreshDetectionOverlay];
+}
+
+// Must be called under the capture lock. Preserve the legacy diagnostics
+// independently of the live model; changing mode discards old detections.
+- (void)resetDetectorWithURL:(NSURL *)url {
+    _detectionMode = url != nil;
+    _detectorURL = url;
+    _detectorName = url ? NeuralCurrentModelName() : nil;
+    _detectorRequest = nil;
+    _detectorLoadFailed = NO;
+    _detectorError = nil;
+    _detectorObservations = nil;
+    _detectorImageSize = CGSizeZero;
+    _detectorLastFrame = _detectorLastSuccess = _detectorIntervalSum = _detectorDuration = _detectorLastMS = 0;
+    _detectorRuns = _detectorErrors = _detectorIntervals = _detectorCount = 0;
+}
+
 - (void)setPaused:(BOOL)paused {
+    NSAssert(NSThread.isMainThread, @"Neural lifecycle must run on main thread");
     @synchronized (self) {
         if (_paused != paused) {
             _paused = paused;
@@ -122,8 +311,11 @@ static NSUInteger NeuralEffectiveFPS(NSUInteger target) {
             _lastFeature = _lastFeatureResult = 0;
             // Do not publish an in-flight sample across a pause/resume boundary.
             _generation++;
+            _detectorObservations = nil;
+            _detectorLastFrame = _detectorLastSuccess = 0;
         }
     }
+    [self updateDetectionOverlayTimer];
 }
 
 - (BOOL)isPreviewEnabled {
@@ -142,22 +334,45 @@ static NSUInteger NeuralEffectiveFPS(NSUInteger target) {
 }
 
 - (void)startWithTargetFPS:(NSUInteger)fps {
+    [self startCaptureWithTargetFPS:fps modelURL:nil];
+}
+
+- (BOOL)startDetectionWithTargetFPS:(NSUInteger)fps {
     NSAssert(NSThread.isMainThread, @"Neural lifecycle must run on main thread");
-    fps = fps >= 60 ? 60 : 30;
+    NSURL *url = NeuralCurrentModelURL();
+    if (!url) return NO;
+    return [self startCaptureWithTargetFPS:fps modelURL:url];
+}
+
+- (BOOL)startCaptureWithTargetFPS:(NSUInteger)fps modelURL:(NSURL *)modelURL {
+    NSAssert(NSThread.isMainThread, @"Neural lifecycle must run on main thread");
+    fps = fps >= 60 ? 60 : (fps <= 15 ? 15 : 30);
     if (_state == NeuralRunning) {
-        if (!_wanted) return; // A failed stop must be retried before starting again.
-        @synchronized (self) { _target = fps; _cadence = (NeuralCadence){0}; }
-        return;
+        if (!_wanted) return NO; // A failed stop must be retried before starting again.
+        @synchronized (self) {
+            _target = fps;
+            _paused = NO;
+            _cadence = (NeuralCadence){0};
+            _generation++;
+            _hasPrevious = NO;
+            _previousFeature = nil;
+            _lastFeature = _lastFeatureResult = _lastOCR = 0;
+            _lastReceived = _lastProcessed = 0;
+            [self resetDetectorWithURL:modelURL];
+        }
+        [self updateDetectionOverlayTimer];
+        return YES;
     }
-    if (_state != NeuralIdle) return;
+    if (_state != NeuralIdle) return NO;
     RPScreenRecorder *recorder = RPScreenRecorder.sharedRecorder;
     _error = nil;
     if (!recorder.available || recorder.recording) {
         _error = @"Capture indisponible ou déjà utilisée par une autre fonction.";
-        return;
+        return NO;
     }
     @synchronized (self) {
         _generation++;
+        [self resetDetectorWithURL:modelURL];
         _target = fps;
         _accepting = NO;
         _paused = NO;
@@ -178,6 +393,7 @@ static NSUInteger NeuralEffectiveFPS(NSUInteger target) {
     }
     _wanted = YES;
     _state = NeuralStarting;
+    [self updateDetectionOverlayTimer];
     recorder.microphoneEnabled = NO;
     __weak MoonlightNeuralCoach *weakSelf = self;
     [recorder startCaptureWithHandler:^(CMSampleBufferRef sample, RPSampleBufferType type, NSError *error) {
@@ -200,13 +416,16 @@ static NSUInteger NeuralEffectiveFPS(NSUInteger target) {
                 self->_state = NeuralIdle;
                 self->_wanted = NO;
                 self->_error = error.localizedDescription;
+                [self updateDetectionOverlayTimer];
                 return;
             }
             self->_state = NeuralRunning;
             if (!self->_wanted) { [self stop]; return; }
             @synchronized (self) { self->_accepting = YES; }
+            [self updateDetectionOverlayTimer];
         });
     }];
+    return YES;
 }
 
 - (void)stop {
@@ -220,7 +439,12 @@ static NSUInteger NeuralEffectiveFPS(NSUInteger target) {
         _previewEnabled = NO;
         _previewEpoch++;
         _previewImage = nil;
+        _detectorRequest = nil;
+        _detectorURL = nil;
+        _detectorObservations = nil;
+        _detectorLastFrame = _detectorLastSuccess = 0;
     }
+    [self updateDetectionOverlayTimer];
     if (_state != NeuralRunning) return; // A pending start will stop on completion.
     _state = NeuralStopping;
     [RPScreenRecorder.sharedRecorder stopCaptureWithHandler:^(NSError *error) {
@@ -238,6 +462,10 @@ static NSUInteger NeuralEffectiveFPS(NSUInteger target) {
     NSUInteger generation, previewEpoch;
     BOOL doOCR, doPreview, doFeature;
     VNFeaturePrintObservation *previousFeature = nil;
+    NSURL *detectorURL = nil;
+    VNCoreMLRequest *detectorRequest = nil;
+    BOOL detectorLoadFailed = NO;
+    CGImagePropertyOrientation orientation = kCGImagePropertyOrientationUp;
     @synchronized (self) {
         if (!_accepting || _paused) return;
         NSUInteger effective = NeuralEffectiveFPS(_target);
@@ -245,6 +473,8 @@ static NSUInteger NeuralEffectiveFPS(NSUInteger target) {
             _cadence = (NeuralCadence){0};
             _previousFeature = nil;
             _hasPrevious = NO;
+            _detectorObservations = nil;
+            _detectorLastFrame = _detectorLastSuccess = 0;
             return;
         }
         if (_lastReceived && now - _lastReceived <= 1.0) {
@@ -262,13 +492,17 @@ static NSUInteger NeuralEffectiveFPS(NSUInteger target) {
         if (doPreview) _lastPreview = now;
         // The pretrained visual descriptor is intentionally sampled at 2 Hz
         // (1 Hz in the reduced-power mode), independent of the fast pixel analysis.
-        doFeature = now - _lastFeature >= (effective <= 15 ? 1.0 : 0.5);
+        detectorURL = _detectorURL;
+        detectorRequest = _detectorRequest;
+        detectorLoadFailed = _detectorLoadFailed;
+        if (detectorURL) orientation = NeuralSampleOrientation(sample);
+        doFeature = !_detectionMode && now - _lastFeature >= (effective <= 15 ? 1.0 : 0.5);
         if (doFeature) {
             _lastFeature = now;
             if (now - _lastFeatureResult <= 2.0) previousFeature = _previousFeature;
         }
         // Avoid scheduling both Vision requests on the same captured frame.
-        doOCR = !doFeature && now - _lastOCR >= 1.0;
+        doOCR = !_detectionMode && !doFeature && now - _lastOCR >= 1.0;
         if (doOCR) _lastOCR = now;
         CVPixelBufferRetain(buffer);
     }
@@ -309,10 +543,74 @@ static NSUInteger NeuralEffectiveFPS(NSUInteger target) {
                     // Text and image observations are never exported or retained.
                 }
             }
+            VNCoreMLRequest *request = detectorRequest;
+            NSError *detectorError = nil;
+            BOOL detectorPerformed = NO, detectorOK = NO, loadFailed = NO;
+            NSArray<VNRecognizedObjectObservation *> *objects = nil;
+            NSUInteger objectCount = 0;
+            double detectorTime = 0;
+            CGSize imageSize = CGSizeZero;
+            if (detectorURL && !detectorLoadFailed) {
+                if (!request) {
+                    VNCoreMLModel *model = NeuralLoadCoreML(detectorURL,&detectorError);
+                    if (model) request = NeuralObjectRequest(model);
+                    if (!request) loadFailed = YES;
+                }
+                if (request) {
+                    detectorPerformed = YES;
+                    double started = CACurrentMediaTime();
+                    VNImageRequestHandler *handler = [[VNImageRequestHandler alloc] initWithCVPixelBuffer:buffer orientation:orientation options:@{}];
+                    detectorOK = [handler performRequests:@[request] error:&detectorError];
+                    detectorTime = CACurrentMediaTime()-started;
+                    if (detectorOK) {
+                        NSMutableArray *accepted = [NSMutableArray array];
+                        for (id result in request.results) {
+                            if (![result isKindOfClass:VNRecognizedObjectObservation.class]) {
+                                detectorOK = NO;
+                                detectorError = [NSError errorWithDomain:@"MoonlightNeural" code:1
+                                    userInfo:@{NSLocalizedDescriptionKey:@"Le modèle ne produit pas de détections Vision compatibles."}];
+                                break;
+                            }
+                            VNRecognizedObjectObservation *object = result;
+                            VNClassificationObservation *label = object.labels.firstObject;
+                            if (!label || !isfinite(label.confidence)) continue;
+                            objectCount++;
+                            if (accepted.count < 64) [accepted addObject:object];
+                        }
+                        if (detectorOK) objects = [accepted copy];
+                    }
+                    size_t w = CVPixelBufferGetWidth(buffer), h = CVPixelBufferGetHeight(buffer);
+                    BOOL swapped = orientation >= kCGImagePropertyOrientationLeftMirrored;
+                    imageSize = swapped ? CGSizeMake(h,w) : CGSizeMake(w,h);
+                }
+            }
             CVPixelBufferRelease(buffer);
             double end = CACurrentMediaTime();
             @synchronized (self) {
                 if (generation == self->_generation && self->_accepting && !self->_paused) {
+                    if (detectorURL && !detectorLoadFailed) {
+                        self->_detectorRequest = request;
+                        self->_detectorLoadFailed = loadFailed;
+                        if (detectorOK) {
+                            if (self->_detectorLastFrame && now-self->_detectorLastFrame <= 1.0) {
+                                self->_detectorIntervalSum += now-self->_detectorLastFrame;
+                                self->_detectorIntervals++;
+                            }
+                            self->_detectorLastFrame = self->_detectorLastSuccess = now;
+                            self->_detectorRuns++;
+                            self->_detectorDuration += detectorTime;
+                            self->_detectorLastMS = detectorTime*1000.0;
+                            self->_detectorCount = objectCount;
+                            self->_detectorObservations = objects;
+                            self->_detectorImageSize = imageSize;
+                            self->_detectorError = nil;
+                        } else if (detectorPerformed || loadFailed) {
+                            self->_detectorErrors++;
+                            self->_detectorError = detectorError.localizedDescription ?: @"Impossible de charger ou exécuter le modèle Core ML.";
+                            self->_detectorObservations = nil;
+                            self->_detectorLastFrame = self->_detectorLastSuccess = 0;
+                        }
+                    }
                     if (valid) {
                         if (self->_lastProcessed && now - self->_lastProcessed <= 1.0) {
                             self->_processedDuration += now - self->_lastProcessed;
@@ -373,20 +671,28 @@ static NSUInteger NeuralEffectiveFPS(NSUInteger target) {
             [report appendFormat:@"\nCapture %.1f i/s • analysées %.1f i/s\nTraitement moyen %.1f ms • %lu images analysées\nImages écartées : cadence %lu • analyse occupée %lu • formats non gérés %lu",
                 receivedFPS, processedFPS, latency, (unsigned long)_processed, (unsigned long)_cadenceDrops, (unsigned long)_busyDrops, (unsigned long)_unsupported];
             if (_motionSamples) [report appendFormat:@"\nVariation visuelle moyenne : %.2f %% (ni précision ni visée)", _motionSum/_motionSamples];
-            if (_ocrRuns) [report appendFormat:@"\nVision OCR : %lu blocs de texte (dernière analyse)", (unsigned long)_ocrCount];
-            if (_featureRuns || _featureErrors) {
+            if (!_detectionMode && _ocrRuns) [report appendFormat:@"\nVision OCR : %lu blocs de texte (dernière analyse)", (unsigned long)_ocrCount];
+            if (!_detectionMode && (_featureRuns || _featureErrors)) {
                 [report appendFormat:@"\nIA Vision — empreintes : %lu • erreurs : %lu\nTemps moyen du modèle : %.1f ms",
                     (unsigned long)_featureRuns,(unsigned long)_featureErrors,
                     1000.0*_featureDuration/(_featureRuns+_featureErrors)];
                 if (_featurePairs) [report appendFormat:@"\nDistance visuelle IA moyenne : %.4f • %lu comparaisons (pas un score de visée)",_featureDistanceSum/_featurePairs,(unsigned long)_featurePairs];
-            } else [report appendString:@"\nIA Vision : en attente d’images."];
-            if (_featureRuns > 0) [report appendString:@"\nConseil entraînement : compare des sessions du même exercice et du même décor ; les changements de scène ne mesurent pas la précision."];
+            } else if (!_detectionMode) [report appendString:@"\nIA Vision : en attente d’images."];
+            if (!_detectionMode && _featureRuns > 0) [report appendString:@"\nConseil entraînement : compare des sessions du même exercice et du même décor ; les changements de scène ne mesurent pas la précision."];
             if (_processed > 0 && _darkFrames > _processed * 0.9) [report appendString:@"\nImage souvent sombre : vérifier que le flux vidéo est bien capturé."];
-            if (_processedIntervals > 1 && processedFPS < effective * 0.7 && effective > 0) [report appendString:@"\nConseil : essayer le mode 30 i/s si le flux perd en fluidité."];
+            if (_processedIntervals > 1 && processedFPS < effective * 0.7 && effective > 0) [report appendString:_detectionMode ? @"\nConseil : essayer la détection à 15 i/s si le flux perd en fluidité." : @"\nConseil : essayer le mode 30 i/s si le flux perd en fluidité."];
         } else [report appendString:@"\nJoue quelques secondes, puis rouvre ce menu pour obtenir les mesures."];
         if (!effective) [report appendString:@"\nAnalyse suspendue : température critique."];
         else if (effective < _target) [report appendString:@"\nCadence réduite : température ou économie d’énergie."];
-        [report appendString:@"\nIA locale pré-entraînée (similarité visuelle). Aucun score de visée ni commande automatique."];
+        if (_detectionMode) {
+            double fps = _detectorIntervalSum > 0 ? _detectorIntervals/_detectorIntervalSum : 0;
+            double mean = _detectorRuns ? _detectorDuration*1000.0/_detectorRuns : 0;
+            [report appendFormat:@"\n\nDétection Core ML : %@\n%.1f inférences réussies/s • moyenne %.1f ms • dernière %.1f ms\n%lu inférences réussies • %lu erreurs • %lu objets (dernière image)",
+                _detectorName ?: @"Modèle importé",fps,mean,_detectorLastMS,
+                (unsigned long)_detectorRuns,(unsigned long)_detectorErrors,(unsigned long)_detectorCount];
+            if (_detectorError) [report appendFormat:@"\nErreur Core ML : %@",_detectorError];
+            [report appendString:@"\nRectangles à titre de diagnostic local, sans commande automatique."];
+        } else [report appendString:@"\nIA locale pré-entraînée (similarité visuelle). Aucun score de visée ni commande automatique."];
         return report;
     }
 }

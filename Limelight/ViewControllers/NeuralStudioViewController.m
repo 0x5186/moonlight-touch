@@ -1,4 +1,5 @@
 #import "NeuralStudioViewController.h"
+#import "NeuralModelAccess.h"
 #import <Vision/Vision.h>
 #import <CoreML/CoreML.h>
 #import <ImageIO/ImageIO.h>
@@ -62,7 +63,7 @@ static NSURL *StudioModelDirectory(NSError **error) {
     return directory;
 }
 
-static NSURL *StudioCurrentModel(void) {
+NSURL *NeuralCurrentModelURL(void) {
     NSString *file=[NSUserDefaults.standardUserDefaults stringForKey:StudioModelFileKey];
     if (!file.length || ![file.pathExtension.lowercaseString isEqualToString:@"mlmodelc"] ||
         ![file.lastPathComponent isEqualToString:file]) return nil;
@@ -70,6 +71,10 @@ static NSURL *StudioCurrentModel(void) {
     BOOL directory=NO;
     if (!url || ![NSFileManager.defaultManager fileExistsAtPath:url.path isDirectory:&directory] || !directory) return nil;
     return url;
+}
+
+NSString *NeuralCurrentModelName(void) {
+    return [NSUserDefaults.standardUserDefaults stringForKey:StudioModelNameKey] ?: @"Core ML";
 }
 
 static BOOL StudioCheckModelSource(NSURL *url, NSError **error) {
@@ -120,7 +125,7 @@ static BOOL StudioCheckModelSource(NSURL *url, NSError **error) {
     return YES;
 }
 
-static VNCoreMLModel *StudioLoadCoreML(NSURL *compiled, NSError **error) {
+VNCoreMLModel *NeuralLoadCoreML(NSURL *compiled, NSError **error) {
     MLModelConfiguration *configuration=[[MLModelConfiguration alloc] init];
     configuration.computeUnits=MLComputeUnitsAll;
     MLModel *model=[MLModel modelWithContentsOfURL:compiled configuration:configuration error:error];
@@ -128,7 +133,7 @@ static VNCoreMLModel *StudioLoadCoreML(NSURL *compiled, NSError **error) {
     return [VNCoreMLModel modelForMLModel:model error:error];
 }
 
-static VNCoreMLRequest *StudioObjectRequest(VNCoreMLModel *model) {
+VNCoreMLRequest *NeuralObjectRequest(VNCoreMLModel *model) {
     VNCoreMLRequest *request=[[VNCoreMLRequest alloc] initWithModel:model completionHandler:nil];
     request.imageCropAndScaleOption=VNImageCropAndScaleOptionScaleFill;
     return request;
@@ -147,7 +152,7 @@ static BOOL StudioValidateDetector(VNCoreMLModel *model,NSError **error) {
     CGImageRef image=CGBitmapContextCreateImage(context);
     CGContextRelease(context);
     if (!image) { if (error) *error=StudioError(@"Impossible de préparer l’image de test."); return NO; }
-    VNCoreMLRequest *request=StudioObjectRequest(model);
+    VNCoreMLRequest *request=NeuralObjectRequest(model);
     VNImageRequestHandler *handler=[[VNImageRequestHandler alloc] initWithCGImage:image options:@{}];
     BOOL ok=[handler performRequests:@[request] error:error];
     CGImageRelease(image);
@@ -174,7 +179,7 @@ static NSURL *StudioCompileModel(NSURL *source,VNCoreMLModel **loaded,NSError **
         [NSFileManager.defaultManager removeItemAtURL:destination error:NULL];
         return nil;
     }
-    VNCoreMLModel *model=StudioLoadCoreML(destination,error);
+    VNCoreMLModel *model=NeuralLoadCoreML(destination,error);
     if (!model || !StudioValidateDetector(model,error)) {
         [NSFileManager.defaultManager removeItemAtURL:destination error:NULL];
         return nil;
@@ -392,7 +397,7 @@ static UIImage *StudioRenderResult(UIImage *image, NSArray<VNDetectedObjectObser
 }
 
 - (void)refreshModel {
-    NSURL *url=StudioCurrentModel();
+    NSURL *url=NeuralCurrentModelURL();
     _deleteModelButton.enabled=(!_busy && url!=nil);
     NSString *name=[NSUserDefaults.standardUserDefaults stringForKey:StudioModelNameKey];
     _modelLabel.text=url?[NSString stringWithFormat:@"Modèle actif : %@ • Core ML local",name ?: @"Modèle importé"]:@"Modèle actif : Apple Vision (généraliste)";
@@ -407,11 +412,11 @@ static UIImage *StudioRenderResult(UIImage *image, NSArray<VNDetectedObjectObser
 - (void)pickModel { [self openPicker:StudioPickModel]; }
 
 - (void)confirmDeleteModel {
-    if (_busy || !StudioCurrentModel()) return;
+    if (_busy || !NeuralCurrentModelURL()) return;
     UIAlertController *alert=[UIAlertController alertControllerWithTitle:@"Revenir à Apple Vision ?" message:@"La copie compilée du modèle sera supprimée de Moonlight. Le fichier d’origine restera dans Fichiers." preferredStyle:UIAlertControllerStyleAlert];
     [alert addAction:[UIAlertAction actionWithTitle:@"Annuler" style:UIAlertActionStyleCancel handler:nil]];
     [alert addAction:[UIAlertAction actionWithTitle:@"Supprimer le modèle" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action) {
-        NSURL *url=StudioCurrentModel();
+        NSURL *url=NeuralCurrentModelURL();
         self->_customModel=nil;
         NSError *error=nil;
         if (url && ![NSFileManager.defaultManager removeItemAtURL:url error:&error]) { [self showError:error]; return; }
@@ -519,7 +524,7 @@ static UIImage *StudioRenderResult(UIImage *image, NSArray<VNDetectedObjectObser
                 if (security) [url stopAccessingSecurityScopedResource];
                 dispatch_async(dispatch_get_main_queue(),^{
                     if (newURL && loaded) {
-                        NSURL *old=StudioCurrentModel();
+                        NSURL *old=NeuralCurrentModelURL();
                         self->_customModel=loaded;
                         [NSUserDefaults.standardUserDefaults setObject:newURL.lastPathComponent forKey:StudioModelFileKey];
                         [NSUserDefaults.standardUserDefaults setObject:url.lastPathComponent forKey:StudioModelNameKey];
@@ -559,7 +564,7 @@ static UIImage *StudioRenderResult(UIImage *image, NSArray<VNDetectedObjectObser
             if (security) [url stopAccessingSecurityScopedResource];
             UIImage *image=nil;
             NSArray<VNDetectedObjectObservation *> *observations=@[];
-            BOOL custom=StudioCurrentModel()!=nil;
+            BOOL custom=NeuralCurrentModelURL()!=nil;
             NSString *modelName=custom?([NSUserDefaults.standardUserDefaults stringForKey:StudioModelNameKey] ?: @"Core ML"):@"Apple Vision";
             double ms=0;
             if (pixels) {
@@ -567,11 +572,11 @@ static UIImage *StudioRenderResult(UIImage *image, NSArray<VNDetectedObjectObser
                 VNImageRequestHandler *handler=[[VNImageRequestHandler alloc] initWithCGImage:pixels options:@{}];
                 if (custom) {
                     VNCoreMLModel *model=self->_customModel;
-                    if (!model) model=StudioLoadCoreML(StudioCurrentModel(),&error);
+                    if (!model) model=NeuralLoadCoreML(NeuralCurrentModelURL(),&error);
                     if (model) {
                         // Only manually imported, still images are processed here.
                         self->_customModel=model;
-                        VNCoreMLRequest *request=StudioObjectRequest(model);
+                        VNCoreMLRequest *request=NeuralObjectRequest(model);
                         NSTimeInterval start=NSProcessInfo.processInfo.systemUptime;
                         BOOL ok=[handler performRequests:@[request] error:&error];
                         ms=(NSProcessInfo.processInfo.systemUptime-start)*1000.0;
