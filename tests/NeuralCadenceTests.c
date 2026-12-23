@@ -1,4 +1,5 @@
 #include "../Limelight/ViewControllers/NeuralCadence.h"
+#include "../Limelight/ViewControllers/NeuralHybridPolicy.h"
 #include <assert.h>
 #include <stdio.h>
 
@@ -27,6 +28,13 @@ int main(void) {
     assert(!NeuralCadenceAccept(&clock, 3.003, 0));
     assert(NeuralCadenceAccept(&clock, 3.004, 15));
     assert(!NeuralCadenceAccept(&clock, 3.01, 15));
-    puts("Neural cadence tests passed");
+    assert(NeuralHybridMayTrack(1.0,1.0,1.016));
+    assert(NeuralHybridMayTrack(1.0,1.050,1.083));
+    assert(!NeuralHybridMayTrack(1.0,1.083,1.101));
+    assert(!NeuralHybridMayTrack(1.0,1.050,1.050));
+    assert(!NeuralHybridMayTrack(1.0,.95,1.02));
+    assert(!NeuralHybridMayTrack(0,0,.01));
+    assert(!NeuralHybridMayTrack(1.0,1.05,NAN));
+    puts("Neural cadence and hybrid policy tests passed");
     return 0;
 }

@@ -12,6 +12,8 @@ NS_ASSUME_NONNULL_BEGIN
 // Returns NO if there is no compiled model or the capture cannot start.
 // The default live mode is read-only. Tracking is a separate opt-in mode.
 - (BOOL)startDetectionWithTargetFPS:(NSUInteger)fps;
+// Experimental, direct-video-only hybrid visualization; no cursor input.
+- (BOOL)startHybridDetection;
 // Explicit follow mode keeps the selected source and refuses silent fallback.
 - (BOOL)startFollowingRelative:(BOOL)relative;
 - (nullable NSString *)captureError;

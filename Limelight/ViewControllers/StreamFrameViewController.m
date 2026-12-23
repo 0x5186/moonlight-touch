@@ -404,10 +404,11 @@ typedef NS_ENUM(NSInteger, TouchMenuPage) {
     if (self.page==TouchMenuNeural) {
         BOOL preview=[self.neuralCoach isPreviewEnabled];
         return @[
-            [self group:@"Détection Core ML · V0.14" rows:@[
+            [self group:@"Détection Core ML · V0.15 bêta" rows:@[
                 [self item:@"neuralDetect30" title:@"Activer la détection · 30 i/s" detail:@"Utilise le modèle importé dans Neural Studio. Rectangles et mesures en direct, sans envoyer de commandes au PC." kind:@"link"],
                 [self item:@"neuralDetect15" title:@"Activer la détection · 15 i/s" detail:@"Mode de test à charge réduite. Cadence réelle variable." kind:@"link"],
-                [self item:@"neuralDetect60" title:@"Détection expérimentale · 60 i/s" detail:@"Affichage des objets uniquement. Mesure la cadence maximale sans changer les contrôles." kind:@"link"]]],
+                [self item:@"neuralDetect60" title:@"Détection expérimentale · 60 i/s" detail:@"Affichage des objets uniquement. Mesure la cadence maximale sans changer les contrôles." kind:@"link"],
+                [self item:@"neuralHybrid" title:@"Hybride YOLO + Vision · bêta" detail:@"Décodeur direct requis. Vert : détection YOLO ; bleu pointillé : suivi Vision. Lecture seule, jusqu’à 60 i/s visuelles." kind:@"link"]]],
             [self group:@"Source vidéo · bêta" rows:@[
                 [self item:@"neuralDirectToggle" title:[NSUserDefaults.standardUserDefaults boolForKey:@"NeuralDirectDecoder"]?@"Décodeur direct : activé au prochain stream":@"Décodeur direct : désactivé" detail:@"VideoToolbox local (H.264 / HEVC SDR). Déconnecte puis reconnecte le stream pour appliquer. ReplayKit reste disponible." kind:@"link"]]],
             [self group:@"Zone de détection" rows:@[
@@ -1384,13 +1385,14 @@ typedef NS_ENUM(NSInteger, TouchMenuPage) {
             if ([action isEqualToString:@"hud"]) [strongSelf->_streamView beginHUDEditing];
             else if ([action isEqualToString:@"bindings"]) [strongSelf showMNKBindingsPage:0];
             else if ([action isEqualToString:@"neuralStop"]) [strongSelf stopNeuralCoach];
-            else if ([action isEqualToString:@"neuralDetect30"] || [action isEqualToString:@"neuralDetect15"] || [action isEqualToString:@"neuralDetect60"] || [action isEqualToString:@"neuralTrack30"] || [action isEqualToString:@"neuralRelative30"]) {
+            else if ([action isEqualToString:@"neuralHybrid"] || [action isEqualToString:@"neuralDetect30"] || [action isEqualToString:@"neuralDetect15"] || [action isEqualToString:@"neuralDetect60"] || [action isEqualToString:@"neuralTrack30"] || [action isEqualToString:@"neuralRelative30"]) {
                 [strongSelf->_neuralCoach setTrackingEnabled:NO relative:NO];
                 BOOL relative=[action isEqualToString:@"neuralRelative30"];
                 BOOL tracking=[action isEqualToString:@"neuralTrack30"] || relative;
                 BOOL ready = strongSelf->_neuralStreamReady && UIApplication.sharedApplication.applicationState==UIApplicationStateActive;
                 NSUInteger detectorFPS=[action isEqualToString:@"neuralDetect60"]?60:([action isEqualToString:@"neuralDetect15"]?15:30);
-                BOOL started=ready && (tracking?
+                BOOL started=ready && ([action isEqualToString:@"neuralHybrid"]?
+                    [strongSelf->_neuralCoach startHybridDetection]:tracking?
                     [strongSelf->_neuralCoach startFollowingRelative:relative]:
                     [strongSelf->_neuralCoach startDetectionWithTargetFPS:detectorFPS]);
                 if (!started) {

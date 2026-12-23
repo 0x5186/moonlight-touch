@@ -1,5 +1,12 @@
 # Moonlight Neural — prototype 0.14 (iOS)
 
+
+## V0.15 beta: read-only YOLO + Vision comparison
+
+Use the direct VideoToolbox decoder, reconnect the stream, and select **Hybride YOLO + Vision · bêta** under Moonlight Neural. Use the same Core ML model, ROI, video stream and personal desktop test scene as in the normal 60 FPS detection mode. Green rectangles are actual YOLO detections; dashed blue rectangles are Vision tracking estimates. The tracker refreshes with YOLO after at most 100 ms of source time and clears uncertain or out-of-region estimates. It attempts Vision only for one to four suitable objects; otherwise the regular detector runs. It cannot drive the cursor or send follow commands. Existing follow modes, M2 companion, model and training are unchanged.
+
+Compare the displayed visual FPS, actual YOLO FPS, busy drops, Vision success/failure and initialization latency in the diagnostic. 60 FPS is a target, not a measured result. Seeding the tracker adds overhead and may be slower on some devices or scenes. Check occlusions, camera cuts, empty scenes and pause/resume; estimates are not semantic re-detections. Select the old 60 FPS mode to return to standard detection.
+
 ## New in 0.14: multiple PC follow shortcuts
 **Moonlight Neural → Raccourci de suivi PC → Touches Suivre** opens a checklist. Choose up to six allowed mouse/function/modifier keys and tap Enregistrer. Any one selected key held activates the existing follow mode; the hold continues if another selected key remains pressed, and ends when all are up. Clear all to disable the PC trigger (the on-screen button still works). The V0.13 selected key is migrated automatically. Saving a changed selection releases the old PC hold; the new authenticated connection must observe all keys released before arming.
  

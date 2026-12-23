@@ -1,5 +1,6 @@
 #import "MoonlightNeuralCoach.h"
 #import "NeuralCadence.h"
+#import "NeuralHybridPolicy.h"
 #import "NeuralModelAccess.h"
 #import "NeuralOverlayMath.h"
 #import "NeuralM2Protocol.h"
@@ -121,9 +122,86 @@ static NeuralOverlayRect NeuralMathRect(CGRect r) {
 @property(nonatomic) CGRect boundingBox;
 @property(nonatomic,copy) NSString *label;
 @property(nonatomic) float confidence;
+@property(nonatomic) BOOL visionEstimate;
 @end
 @implementation NeuralDetectedObject
 @end
+
+
+/* Read-only experimental display tracker. The serial worker owns the
+ * Vision requests; bounds and time limits prevent indefinite estimates. */
+@interface NeuralVisionBatch : NSObject
+@property(nonatomic,strong) VNSequenceRequestHandler *handler;
+@property(nonatomic,copy) NSArray<VNTrackObjectRequest *> *requests;
+@property(nonatomic,copy) NSArray<NSString *> *labels;
+@property(nonatomic) double seedTime;
+@property(nonatomic) double lastTime;
+@property(nonatomic) CGSize imageSize;
+@property(nonatomic) CGRect roi;
+@end
+@implementation NeuralVisionBatch
+@end
+
+static BOOL NeuralVisionValidBox(CGRect box, CGRect roi) {
+    return isfinite(box.origin.x) && isfinite(box.origin.y) &&
+        isfinite(box.size.width) && isfinite(box.size.height) &&
+        box.size.width>0 && box.size.height>0 && CGRectContainsRect(roi,box);
+}
+
+static NeuralVisionBatch *NeuralVisionSeed(NSArray<NeuralDetectedObject *> *objects,
+        CVPixelBufferRef buffer, CGRect roi, CGSize size, double frame) {
+    // Limit work rather than silently tracking just a subset of the objects.
+    if (!objects.count || objects.count>4) return nil;
+    NSMutableArray *requests=[NSMutableArray array];
+    NSMutableArray *labels=[NSMutableArray array];
+    for (NeuralDetectedObject *object in objects) {
+        if (object.confidence<.5f || !NeuralVisionValidBox(object.boundingBox,roi)) return nil;
+        VNDetectedObjectObservation *seed=[VNDetectedObjectObservation observationWithBoundingBox:object.boundingBox];
+        VNTrackObjectRequest *request=[[VNTrackObjectRequest alloc] initWithDetectedObjectObservation:seed];
+        request.trackingLevel=VNRequestTrackingLevelFast;
+        [requests addObject:request];
+        [labels addObject:object.label ?: @"objet"];
+    }
+    NeuralVisionBatch *batch=[NeuralVisionBatch new];
+    batch.handler=[VNSequenceRequestHandler new];
+    batch.requests=requests;
+    batch.labels=labels;
+    batch.seedTime=batch.lastTime=frame;
+    batch.imageSize=size;
+    batch.roi=roi;
+    // Initialize each tracker on the same full-resolution frame used by YOLO.
+    if (![batch.handler performRequests:batch.requests onCVPixelBuffer:buffer error:NULL]) return nil;
+    for (VNTrackObjectRequest *request in batch.requests) {
+        VNDetectedObjectObservation *result=(VNDetectedObjectObservation *)request.results.firstObject;
+        if (![result isKindOfClass:VNDetectedObjectObservation.class] ||
+            !isfinite(result.confidence) || result.confidence<.5f ||
+            !NeuralVisionValidBox(result.boundingBox,roi)) return nil;
+        request.inputObservation=result;
+    }
+    return batch;
+}
+
+static NSArray<NeuralDetectedObject *> *NeuralVisionAdvance(NeuralVisionBatch *batch,
+        CVPixelBufferRef buffer, double frame) {
+    if (![batch.handler performRequests:batch.requests onCVPixelBuffer:buffer error:NULL]) return nil;
+    NSMutableArray *objects=[NSMutableArray array];
+    for (NSUInteger i=0;i<batch.requests.count;i++) {
+        VNTrackObjectRequest *request=batch.requests[i];
+        VNDetectedObjectObservation *result=(VNDetectedObjectObservation *)request.results.firstObject;
+        if (![result isKindOfClass:VNDetectedObjectObservation.class] ||
+            !isfinite(result.confidence) || result.confidence<.5f ||
+            !NeuralVisionValidBox(result.boundingBox,batch.roi)) return nil;
+        request.inputObservation=result;
+        NeuralDetectedObject *object=[NeuralDetectedObject new];
+        object.boundingBox=result.boundingBox;
+        object.confidence=result.confidence;
+        object.label=batch.labels[i];
+        object.visionEstimate=YES;
+        [objects addObject:object];
+    }
+    batch.lastTime=frame;
+    return [objects copy];
+}
 
 @interface NeuralDetectionOverlay : UIView
 @property (nonatomic) CGSize imageSize;
@@ -177,14 +255,17 @@ static NeuralOverlayRect NeuralMathRect(CGRect r) {
             // not re-presented as a fresh model detection.
             if (object==self.waitingObject) continue;
             BOOL tracked=object==self.trackedObject;
-            [(tracked?[UIColor colorWithRed:1 green:.67 blue:.15 alpha:1]:green) setStroke];
+            CGContextSaveGState(context);
+            [(tracked?[UIColor colorWithRed:1 green:.67 blue:.15 alpha:1]:(object.visionEstimate?[UIColor colorWithRed:.35 green:.74 blue:1 alpha:1]:green)) setStroke];
+            if (object.visionEstimate) { CGFloat dashes[]={4,3}; CGContextSetLineDash(context,0,dashes,2); }
             CGContextSetLineWidth(context,tracked?3.0:1.5);
             CGRect box = tracked && !CGRectIsEmpty(self.trackedRect)?self.trackedRect:object.boundingBox;
             NeuralOverlayRect rect;
-            if (!NeuralOverlayProjectInRect(NeuralMathRect(box),NeuralMathRect(imageRect),&rect)) continue;
+            if (!NeuralOverlayProjectInRect(NeuralMathRect(box),NeuralMathRect(imageRect),&rect)) { CGContextRestoreGState(context); continue; }
             CGRect projected = CGRectMake(rect.x,rect.y,rect.width,rect.height);
             CGContextStrokeRect(context, projected);
-            NSString *text = [NSString stringWithFormat:@"%@ %.0f%%", object.label ?: @"objet", object.confidence*100.0];
+            CGContextRestoreGState(context);
+            NSString *text = [NSString stringWithFormat:@"%@%@ %.0f%%", object.visionEstimate?@"Vision · ":@"", object.label ?: @"objet", object.confidence*100.0];
             CGSize size = [text sizeWithAttributes:labelAttributes];
             CGFloat labelWidth = MIN(size.width + 8, width);
             CGFloat x = MIN(MAX(0,rect.x),MAX(0,width-labelWidth));
@@ -461,7 +542,7 @@ static void NeuralM2PairTag(NSData *key,const char *label,uint8_t out[32]) {
 @end
 
 @interface MoonlightNeuralCoach ()
-- (BOOL)startCaptureWithTargetFPS:(NSUInteger)fps modelURL:(NSURL *)modelURL;
+- (BOOL)startCaptureWithTargetFPS:(NSUInteger)fps modelURL:(NSURL *)modelURL hybrid:(BOOL)hybrid;
 - (void)acceptBuffer:(CVPixelBufferRef)buffer orientation:(CGImagePropertyOrientation)orientation direct:(BOOL)direct imageRect:(CGRect)imageRect sourceTime:(double)sourceTime;
 - (void)refreshDetectionOverlay;
 - (void)updateDetectionOverlayTimer;
@@ -530,7 +611,11 @@ static NSArray<NSNumber *> *NeuralValidatedPCKeys(id keys) {
     uint8_t _previous[NeuralGridCount];
     // Protected by the same capture lock. The request itself is used only
     // by the single serial analysis worker, and the model is loaded lazily.
-    BOOL _detectionMode, _detectorLoadFailed;
+    BOOL _detectionMode, _detectorLoadFailed, _hybridMode;
+    NeuralVisionBatch *_hybridBatch;
+    NSUInteger _hybridRuns, _hybridErrors, _hybridSeeds;
+    double _hybridDuration, _hybridSeedDuration;
+    BOOL _hybridLastWasVision;
     NSURL *_detectorURL;
     NSString *_detectorName, *_detectorError;
     VNCoreMLRequest *_detectorRequest;
@@ -595,6 +680,8 @@ static NSArray<NSNumber *> *NeuralValidatedPCKeys(id keys) {
     NSAssert(NSThread.isMainThread,@"Tracking must be configured on main thread");
     [self stopM2Bridge];
     [self trackingReleased];
+    // The hybrid experiment is strictly visual, never a cursor source.
+    @synchronized(self) { if (_hybridMode) enabled=NO; }
     _trackingEnabled=enabled;
     _trackingRelative=enabled && relative;
     _trackingButton.accessibilityHint=_trackingRelative?@"Maintenir pour suivre un objet dans la démo 3D plein écran":@"Maintenir pour suivre un objet du bureau distant";
@@ -862,17 +949,22 @@ static NSArray<NSNumber *> *NeuralValidatedPCKeys(id keys) {
         if (_state == NeuralStarting) status = @"Neural • autorisation iOS";
         else if (!NeuralEffectiveFPS(_target)) status = @"Neural • température critique";
         else if (_detectorError) status = @"Neural • erreur Core ML (voir diagnostic)";
-        else if (!_detectorLastSuccess || CACurrentMediaTime()-_detectorLastSuccess > .5) status = @"Neural • attente d’images";
+        else if (!_detectorLastSuccess || CACurrentMediaTime()-_detectorLastSuccess > (_hybridMode?.20:.5)) status = @"Neural • attente d’images";
         else {
             observations = _detectorObservations ?: @[];
             frame=_detectorLastSuccess;
             double fps = _detectorIntervalSum > 0 ? _detectorIntervals/_detectorIntervalSum : 0;
             status = [NSString stringWithFormat:@"Neural %@ • %.1f i/s • %.1f ms • %lu obj.",
                       _usingDecodedVideo?@"Direct":@"ReplayKit",fps,_detectorLastMS,(unsigned long)_detectorCount];
+            if (_hybridMode) {
+                double visualFPS=_processedDuration>0?_processedIntervals/_processedDuration:0;
+                status=[NSString stringWithFormat:@"Hybride • YOLO %.1f i/s • visuel %.1f i/s • %@ • %lu obj.",fps,visualFPS,_hybridLastWasVision?@"Vision":@"YOLO",(unsigned long)_detectorCount];
+            }
         }
     }
     _trackingButton.hidden=!_trackingEnabled || _state!=NeuralRunning || !_cursorHandler;
-    [self updateTrackingWithObjects:observations frame:frame imageSize:imageSize imageRect:imageRect roi:roi];
+    BOOL hybrid; @synchronized(self) { hybrid=_hybridMode; }
+    if (!hybrid) [self updateTrackingWithObjects:observations frame:frame imageSize:imageSize imageRect:imageRect roi:roi];
     NeuralDetectedObject *confirmed=_trackingContinuity.confirmed?_lockedObject:nil;
     NeuralDetectedObject *waiting=_trackingContinuity.hasLock && !_trackingContinuity.confirmed?_lockedObject:nil;
     if (_trackingHeld && !_trackingLost) {
@@ -944,6 +1036,10 @@ static NSArray<NSNumber *> *NeuralValidatedPCKeys(id keys) {
 // independently of the live model; changing mode discards old detections.
 - (void)resetDetectorWithURL:(NSURL *)url {
     _detectionMode = url != nil;
+    _hybridBatch=nil;
+    _hybridRuns=_hybridErrors=_hybridSeeds=0;
+    _hybridDuration=_hybridSeedDuration=0;
+    _hybridLastWasVision=NO;
     _detectorURL = url;
     _detectorName = url ? NeuralCurrentModelName() : nil;
     _detectorRequest = nil;
@@ -980,6 +1076,7 @@ static NSArray<NSNumber *> *NeuralValidatedPCKeys(id keys) {
             _lastFeature = _lastFeatureResult = 0;
             // Do not publish an in-flight sample across a pause/resume boundary.
             _generation++;
+            _hybridBatch=nil;
             _detectorObservations = nil;
             _detectorLastFrame = _detectorLastSuccess = 0;
         }
@@ -1024,6 +1121,7 @@ static NSArray<NSNumber *> *NeuralValidatedPCKeys(id keys) {
         @synchronized(self) {
             if (_usingDecodedVideo) {
                 _generation++;
+                _hybridBatch=nil;
                 _detectorObservations=nil;
                 _detectorLastSuccess=0;
             }
@@ -1034,7 +1132,7 @@ static NSArray<NSNumber *> *NeuralValidatedPCKeys(id keys) {
 }
 - (void)startWithTargetFPS:(NSUInteger)fps {
     [self setTrackingEnabled:NO relative:NO];
-    [self startCaptureWithTargetFPS:fps modelURL:nil];
+    [self startCaptureWithTargetFPS:fps modelURL:nil hybrid:NO];
 }
 
 - (BOOL)startDetectionWithTargetFPS:(NSUInteger)fps {
@@ -1045,7 +1143,21 @@ static NSArray<NSNumber *> *NeuralValidatedPCKeys(id keys) {
         _error=@"Importe un modèle Core ML dans Neural Studio.";
         return NO;
     }
-    return [self startCaptureWithTargetFPS:fps modelURL:url];
+    return [self startCaptureWithTargetFPS:fps modelURL:url hybrid:NO];
+}
+
+- (BOOL)startHybridDetection {
+    NSAssert(NSThread.isMainThread, @"Neural lifecycle must run on main thread");
+    [self setTrackingEnabled:NO relative:NO];
+    BOOL runningReplayKit;
+    @synchronized(self) { runningReplayKit=_state==NeuralRunning && !_usingDecodedVideo; }
+    if (!_decodedVideoAvailable || runningReplayKit) {
+        _error=@"Le mode hybride exige le décodeur direct. Active-le, reconnecte le flux et arrête ReplayKit.";
+        return NO;
+    }
+    NSURL *url=NeuralCurrentModelURL();
+    if (!url) { _error=@"Importe un modèle Core ML dans Neural Studio."; return NO; }
+    return [self startCaptureWithTargetFPS:60 modelURL:url hybrid:YES];
 }
 
 - (NSString *)captureError { return _error; }
@@ -1065,7 +1177,7 @@ static NSArray<NSNumber *> *NeuralValidatedPCKeys(id keys) {
     return YES;
 }
 
-- (BOOL)startCaptureWithTargetFPS:(NSUInteger)fps modelURL:(NSURL *)modelURL {
+- (BOOL)startCaptureWithTargetFPS:(NSUInteger)fps modelURL:(NSURL *)modelURL hybrid:(BOOL)hybrid {
     NSAssert(NSThread.isMainThread, @"Neural lifecycle must run on main thread");
     fps = fps >= 60 ? 60 : (fps <= 15 ? 15 : 30);
     if (_state == NeuralRunning) {
@@ -1080,7 +1192,15 @@ static NSArray<NSNumber *> *NeuralValidatedPCKeys(id keys) {
             _previousFeature = nil;
             _lastFeature = _lastFeatureResult = _lastOCR = 0;
             _lastReceived = _lastProcessed = 0;
+            if (hybrid || _hybridMode) {
+                _receivedDuration=_processedDuration=_elapsedProcessing=0;
+                _receivedIntervals=_processedIntervals=0;
+                _received=_processed=_cadenceDrops=_busyDrops=_unsupported=0;
+                _darkFrames=_ocrRuns=_ocrCount=_motionSamples=0;
+                _motionSum=0;
+            }
             [self resetDetectorWithURL:modelURL];
+            _hybridMode=hybrid;
         }
         [self updateDetectionOverlayTimer];
         return YES;
@@ -1096,6 +1216,7 @@ static NSArray<NSNumber *> *NeuralValidatedPCKeys(id keys) {
     @synchronized (self) {
         _generation++;
         [self resetDetectorWithURL:modelURL];
+        _hybridMode=hybrid;
         _target = fps;
         _usingDecodedVideo=direct;
         _accepting = NO;
@@ -1175,6 +1296,8 @@ static NSArray<NSNumber *> *NeuralValidatedPCKeys(id keys) {
         _previewEpoch++;
         _previewImage = nil;
         _detectorRequest = nil;
+        _hybridMode=NO;
+        _hybridBatch=nil;
         _detectorURL = nil;
         _detectorObservations = nil;
         _detectorLastFrame = _detectorLastSuccess = 0;
@@ -1209,7 +1332,8 @@ static NSArray<NSNumber *> *NeuralValidatedPCKeys(id keys) {
     VNFeaturePrintObservation *previousFeature = nil;
     NSURL *detectorURL = nil;
     VNCoreMLRequest *detectorRequest = nil;
-    BOOL detectorLoadFailed = NO;
+    BOOL detectorLoadFailed = NO, hybrid=NO;
+    NeuralVisionBatch *hybridBatch=nil;
     CGRect detectorROI=CGRectMake(0,0,1,1);
     @synchronized (self) {
         if (!_accepting || _paused || direct!=_usingDecodedVideo) return;
@@ -1217,6 +1341,8 @@ static NSArray<NSNumber *> *NeuralValidatedPCKeys(id keys) {
         NSUInteger effective = NeuralEffectiveFPS(_target);
         if (!effective) {
             _cadence = (NeuralCadence){0};
+            _generation++;
+            _hybridBatch=nil;
             _previousFeature = nil;
             _hasPrevious = NO;
             _detectorObservations = nil;
@@ -1242,6 +1368,8 @@ static NSArray<NSNumber *> *NeuralValidatedPCKeys(id keys) {
         detectorRequest = _detectorRequest;
         detectorLoadFailed = _detectorLoadFailed;
         detectorROI=_detectorROI;
+        hybrid=_hybridMode && direct;
+        hybridBatch=_hybridBatch;
         doFeature = !_detectionMode && now - _lastFeature >= (effective <= 15 ? 1.0 : 0.5);
         if (doFeature) {
             _lastFeature = now;
@@ -1300,7 +1428,27 @@ static NSArray<NSNumber *> *NeuralValidatedPCKeys(id keys) {
             NSUInteger objectCount = 0;
             double detectorTime = 0;
             CGSize imageSize = CGSizeZero, inputSize=CGSizeZero;
-            if (detectorURL && !detectorLoadFailed) {
+            BOOL visionAttempt=NO, visionOK=NO, seedAttempt=NO;
+            double visionTime=0, seedTime=0;
+            NeuralVisionBatch *nextBatch=nil;
+            CGSize rawSize=CGSizeMake(CVPixelBufferGetWidth(buffer),CVPixelBufferGetHeight(buffer));
+            // Refresh at least every 100 ms of source time; do not extrapolate
+            // over a discontinuity. A failed track clears the estimate.
+            if (hybrid && hybridBatch && CGSizeEqualToSize(rawSize,hybridBatch.imageSize) &&
+                NeuralHybridMayTrack(hybridBatch.seedTime,hybridBatch.lastTime,sourceTime)) {
+                visionAttempt=YES;
+                double started=CACurrentMediaTime();
+                objects=NeuralVisionAdvance(hybridBatch,buffer,sourceTime);
+                visionTime=CACurrentMediaTime()-started;
+                visionOK=objects!=nil;
+                if (visionOK) {
+                    nextBatch=hybridBatch;
+                    imageSize=rawSize;
+                    appliedROI=hybridBatch.roi;
+                    objectCount=objects.count;
+                }
+            }
+            if (!visionAttempt && detectorURL && !detectorLoadFailed) {
                 if (!request) {
                     VNCoreMLModel *model = NeuralLoadCoreMLWithInputSize(detectorURL,&inputSize,&detectorError);
                     if (model) request = NeuralObjectRequest(model);
@@ -1359,13 +1507,38 @@ static NSArray<NSNumber *> *NeuralValidatedPCKeys(id keys) {
                     size_t w = CVPixelBufferGetWidth(buffer), h = CVPixelBufferGetHeight(buffer);
                     BOOL swapped = orientation >= kCGImagePropertyOrientationLeftMirrored;
                     imageSize = swapped ? CGSizeMake(h,w) : CGSizeMake(w,h);
+                    if (hybrid && detectorOK && objectCount>0 && objectCount<=4) {
+                        seedAttempt=YES;
+                        double seedStart=CACurrentMediaTime();
+                        nextBatch=NeuralVisionSeed(objects,buffer,appliedROI,imageSize,sourceTime);
+                        seedTime=CACurrentMediaTime()-seedStart;
+                    }
                 }
             }
             CVPixelBufferRelease(buffer);
             double end = CACurrentMediaTime();
             @synchronized (self) {
                 if (generation == self->_generation && self->_accepting && !self->_paused) {
-                    if (detectorURL && !detectorLoadFailed) {
+                    if (hybrid) {
+                        self->_hybridBatch=nextBatch;
+                        if (seedAttempt) { self->_hybridSeeds++; self->_hybridSeedDuration+=seedTime; }
+                        if (visionAttempt) { self->_hybridDuration+=visionTime; if (visionOK) self->_hybridRuns++; else self->_hybridErrors++; }
+                    }
+                    if (visionAttempt) {
+                        if (visionOK) {
+                            self->_detectorLastSuccess=sourceTime;
+                            self->_detectorObservations=objects;
+                            self->_detectorCount=objectCount;
+                            self->_detectorImageSize=imageSize;
+                            self->_detectorImageRect=imageRect;
+                            self->_detectorAppliedROI=appliedROI;
+                            self->_hybridLastWasVision=YES;
+                        } else {
+                            self->_detectorObservations=nil;
+                            self->_detectorLastSuccess=0;
+                        }
+                    }
+                    if (!visionAttempt && detectorURL && !detectorLoadFailed) {
                         self->_detectorRequest = request;
                         self->_detectorLoadFailed = loadFailed;
                         if (inputSize.width>0 && inputSize.height>0) self->_detectorInputSize=inputSize;
@@ -1380,6 +1553,7 @@ static NSArray<NSNumber *> *NeuralValidatedPCKeys(id keys) {
                             self->_detectorLastEndToEnd=(end-sourceTime)*1000.0;
                             self->_detectorEndToEndSum+=self->_detectorLastEndToEnd;
                             self->_detectorRuns++;
+                            self->_hybridLastWasVision=NO;
                             self->_detectorDuration += detectorTime;
                             self->_detectorLastMS = detectorTime*1000.0;
                             self->_detectorCount = objectCount;
@@ -1394,7 +1568,7 @@ static NSArray<NSNumber *> *NeuralValidatedPCKeys(id keys) {
                             self->_detectorLastFrame = self->_detectorLastSuccess = 0;
                         }
                     }
-                    if (detectorURL?detectorOK:valid) {
+                    if (detectorURL?(detectorOK || visionOK):valid) {
                         if (self->_lastProcessed && now - self->_lastProcessed <= 1.0) {
                             self->_processedDuration += now - self->_lastProcessed;
                             self->_processedIntervals++;
@@ -1481,6 +1655,10 @@ static NSArray<NSNumber *> *NeuralValidatedPCKeys(id keys) {
             [report appendFormat:@"\n\nDétection Core ML : %@\n%.1f inférences réussies/s • moyenne %.1f ms • dernière %.1f ms\n%lu inférences réussies • %lu erreurs • %lu objets (dernière image)",
                 _detectorName ?: @"Modèle importé",fps,mean,_detectorLastMS,
                 (unsigned long)_detectorRuns,(unsigned long)_detectorErrors,(unsigned long)_detectorCount];
+            if (_hybridMode) {
+                NSUInteger attempts=_hybridRuns+_hybridErrors;
+                [report appendFormat:@"\nHybride (lecture seule) : %.1f images visuelles/s • Vision %lu réussites, %lu échecs • moyenne %.1f ms\nInitialisations Vision : %lu • moyenne %.1f ms. Vert = YOLO, bleu pointillé = Vision.",processedFPS,(unsigned long)_hybridRuns,(unsigned long)_hybridErrors,attempts?1000.0*_hybridDuration/attempts:0,(unsigned long)_hybridSeeds,_hybridSeeds?1000.0*_hybridSeedDuration/_hybridSeeds:0];
+            }
             if (_detectorInputSize.width>0 && _detectorInputSize.height>0)
                 [report appendFormat:@"\nEntrée Core ML : %.0f × %.0f",_detectorInputSize.width,_detectorInputSize.height];
             [report appendFormat:@"\nImage source : %.0f × %.0f • fin d’inférence depuis réception : %.1f ms (moy.) • dernière %.1f ms • images périmées %lu",
