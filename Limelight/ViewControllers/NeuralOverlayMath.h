@@ -62,7 +62,7 @@ static inline bool NeuralROIMapRect(NeuralOverlayRect roi, NeuralOverlayRect loc
 }
 
 // A conservative frame-to-frame match. The lock never silently selects
-// a distant object or a different class. Caller stops on a missed frame.
+// a distant object or a different class during a retained lock.
 static inline double NeuralRectCenterDistanceSquared(NeuralOverlayRect a, NeuralOverlayRect b) {
     double dx=(a.x+a.width/2)-(b.x+b.width/2), dy=(a.y+a.height/2)-(b.y+b.height/2);
     return dx*dx+dy*dy;
@@ -80,6 +80,40 @@ static inline bool NeuralRectCanContinue(NeuralOverlayRect previous, NeuralOverl
     double areaRatio=(next.width*next.height)/(previous.width*previous.height);
     return areaRatio>=.35 && areaRatio<=2.8 &&
         (overlap>=.10 || NeuralRectCenterDistanceSquared(previous,next)<=maxShift*maxShift);
+}
+
+// A missed observation pauses input without ending the user's hold.
+// Retain the identity/last box for a limited grace period, then allow an
+// explicit continued hold to wait for a new detection. Clock is monotonic.
+typedef struct {
+    bool hasLock, confirmed;
+    double lastSeen;
+} NeuralTrackContinuity;
+
+static inline bool NeuralTrackingFrameFresh(double now,double frame) {
+    return isfinite(now) && isfinite(frame) && frame>0 && now>=frame && now-frame<=.35;
+}
+static inline void NeuralTrackingConfirm(NeuralTrackContinuity *state,double frame) {
+    if (!state || !isfinite(frame) || frame<=0) return;
+    state->hasLock=true;
+    state->confirmed=true;
+    state->lastSeen=frame;
+}
+static inline void NeuralTrackingMiss(NeuralTrackContinuity *state,double now,double grace) {
+    if (!state) return;
+    state->confirmed=false;
+    if (!state->hasLock || !isfinite(now) || !isfinite(grace) || now<state->lastSeen ||
+        now-state->lastSeen>grace) *state=(NeuralTrackContinuity){0};
+}
+// Display smoothing only: never send pointer motion from an estimated box.
+static inline NeuralOverlayRect NeuralRectBlend(NeuralOverlayRect previous,NeuralOverlayRect current,double weight) {
+    if (previous.width<=0 || previous.height<=0) return current;
+    weight=NeuralClamp(isfinite(weight)?weight:.65,0,1);
+    return (NeuralOverlayRect){
+        previous.x+(current.x-previous.x)*weight,
+        previous.y+(current.y-previous.y)*weight,
+        previous.width+(current.width-previous.width)*weight,
+        previous.height+(current.height-previous.height)*weight};
 }
 
 // Pointer-lock demo applications consume small relative motion counts, not

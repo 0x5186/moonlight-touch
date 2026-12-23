@@ -58,5 +58,26 @@ int main(void) {
     assert(smallTotal>0 && smallTotal<40);
     d=NeuralRelativeMotionStep(&motion,.01,-.01,4,50);
     assert(d.x==0 && d.y==0);
+    NeuralTrackContinuity hold={0};
+    assert(!hold.hasLock && !hold.confirmed);
+    assert(NeuralTrackingFrameFresh(1.3,1.0));
+    assert(!NeuralTrackingFrameFresh(1.4,1.0));
+    assert(!NeuralTrackingFrameFresh(1.0,0));
+    assert(!NeuralTrackingFrameFresh(1.0,1.1));
+    NeuralTrackingConfirm(&hold,1.0);
+    assert(hold.hasLock && hold.confirmed);
+    NeuralTrackingMiss(&hold,1.2,.7);
+    assert(hold.hasLock && !hold.confirmed && near(hold.lastSeen,1.0));
+    NeuralTrackingConfirm(&hold,1.3);
+    assert(hold.confirmed && near(hold.lastSeen,1.3));
+    NeuralTrackingMiss(&hold,1.9,.7);
+    assert(hold.hasLock && !hold.confirmed);
+    NeuralTrackingMiss(&hold,2.1,.7);
+    assert(!hold.hasLock && !hold.confirmed);
+    NeuralTrackingConfirm(&hold,2.2);
+    assert(hold.hasLock && hold.confirmed);
+    NeuralOverlayRect blend=NeuralRectBlend((NeuralOverlayRect){.2,.3,.2,.1},
+                                            (NeuralOverlayRect){.3,.5,.4,.3},.5);
+    assert(near(blend.x,.25) && near(blend.y,.4) && near(blend.width,.3) && near(blend.height,.2));
     return 0;
 }

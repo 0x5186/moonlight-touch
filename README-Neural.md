@@ -1,4 +1,16 @@
-# Moonlight Neural — prototype 0.7 (iOS)
+# Moonlight Neural — prototype 0.8 (iOS)
+
+## New in 0.8: continuous hold and visible detection gaps
+
+The V0.7 hold previously ended on the first missed detection or unavailable fresh frame. In V0.8, the hold stays armed until release, cancellation, stream pause, disconnect or an invalid input destination. The button displays **Attente** while waiting, and returns to **Relâcher** once a fresh eligible detection is available. Briefly dragging off the button does not end the hold; releasing outside still ends it.
+
+A retained lock uses the same class and spatial matching for up to 700 ms since the last confirmed sample. If a valid match returns within that window, tracking continues without a second touch. After a longer gap the lock is discarded, but the hold stays armed and can select a new eligible object nearest the region center. This may be a different object: the heuristic does not guarantee identity across occlusion. No mouse event is emitted while waiting, from a stale frame, or from the displayed estimate. A destination failure is still a hard stop until release.
+
+The orange confirmed rectangle is visually smoothed. During a short gap, a dashed orange **Attente** rectangle shows the last known display position, not a new inference result. Other green boxes still reflect detector output. The visual-only filter does not change the coordinates used by the desktop or personal 3D demo input modes. M2, model export, and user mappings are unchanged.
+
+Device testing: hold Suivre while a benign object briefly leaves or is occluded. Verify the wait marker, no movement while uncertain, automatic continuation when a plausible detection returns, and immediate stop on physical release (including outside the button). Check a longer absence followed by a new object; detection may select a new object while held. If model cadence is low, inspect Neural diagnostics rather than assuming a higher model FPS.
+
+The section below documents the previous separate relative-mode prototype.
 
 ## New in 0.7: separate relative movement for a personal full-screen 3D demo
 

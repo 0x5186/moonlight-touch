@@ -333,7 +333,7 @@ typedef NS_ENUM(NSInteger, TouchMenuPage) {
     if (self.page==TouchMenuNeural) {
         BOOL preview=[self.neuralCoach isPreviewEnabled];
         return @[
-            [self group:@"Détection Core ML · V0.7" rows:@[
+            [self group:@"Détection Core ML · V0.8" rows:@[
                 [self item:@"neuralDetect30" title:@"Activer la détection · 30 i/s" detail:@"Utilise le modèle importé dans Neural Studio. Rectangles et mesures en direct, sans envoyer de commandes au PC." kind:@"link"],
                 [self item:@"neuralDetect15" title:@"Activer la détection · 15 i/s" detail:@"Mode de test à charge réduite. Cadence réelle variable." kind:@"link"]]],
             [self group:@"Zone de détection" rows:@[
@@ -342,16 +342,16 @@ typedef NS_ENUM(NSInteger, TouchMenuPage) {
                 [self slider:@"NeuralROICenterX" title:@"Position horizontale" detail:@"0 % = gauche, 100 % = droite. La zone reste dans l’image." min:0 max:100 step:5 fallback:50 unit:@" %"],
                 [self slider:@"NeuralROICenterY" title:@"Position verticale" detail:@"0 % = haut, 100 % = bas. La zone reste dans l’image." min:0 max:100 step:5 fallback:50 unit:@" %"]]],
             [self group:@"Test du curseur (bureau)" rows:@[
-                [self item:@"neuralTrack30" title:@"Suivi du curseur absolu · 30 i/s" detail:@"Pour le bureau, avec le curseur libre. Maintiens Suivre. Aucun clic." kind:@"link"]]],
+                [self item:@"neuralTrack30" title:@"Suivi du curseur absolu · 30 i/s" detail:@"Pour le bureau, avec le curseur libre. Maintiens Suivre : une perte temporaire ne termine plus le suivi. Aucun clic." kind:@"link"]]],
             [self group:@"Démo 3D personnelle · caméra relative" rows:@[
-                [self item:@"neuralRelative30" title:@"Activer le suivi relatif · 30 i/s" detail:@"Pour une démo 3D plein écran à souris verrouillée. Maintiens Suivre. Ne pas utiliser pour le bureau ou le curseur libre." kind:@"link"],
+                [self item:@"neuralRelative30" title:@"Activer le suivi relatif · 30 i/s" detail:@"Pour ta démo 3D plein écran à souris verrouillée. Maintiens Suivre pour attendre et reprendre sur une nouvelle détection valide. Ne pas utiliser pour le bureau." kind:@"link"],
                 [self slider:@"NeuralRelativeMaxStep" title:@"Déplacement maximal" detail:@"Limite de mouvement par image et par axe. Commence à 4." min:1 max:12 step:1 fallback:4 unit:@" unités"],
                 [self slider:@"NeuralRelativeSmoothing" title:@"Lissage" detail:@"Plus élevé = mouvement plus progressif, mais plus lent à réagir." min:0 max:90 step:5 fallback:50 unit:@" %"]]],
             [self group:@"Analyse locale" rows:@[
                 [self item:@"neural30" title:@"Démarrer / passer à 30 i/s" detail:@"Mode recommandé. Capture de l’écran de Moonlight après autorisation iOS." kind:@"link"],
                 [self item:@"neural60" title:@"Démarrer / passer à 60 i/s" detail:@"Mode performance expérimental. Cadence réelle variable." kind:@"link"],
                 [self item:@"neuralStop" title:@"Arrêter l’analyse et la détection" detail:@"Libère la capture. Aucun enregistrement ni envoi de vidéo." kind:@"danger"]]],
-            [self group:@"Diagnostic" rows:@[[self item:@"neuralReport" title:@"Mesures de la session · V0.7" detail:[self.neuralCoach report] kind:@"info"]]],
+            [self group:@"Diagnostic" rows:@[[self item:@"neuralReport" title:@"Mesures de la session · V0.8" detail:[self.neuralCoach report] kind:@"info"]]],
             [self group:@"Aperçu local" rows:@[
                 [self item:@"neuralPreviewToggle" title:preview?@"Désactiver l’aperçu":@"Activer l’aperçu" detail:@"Une miniature en niveaux de gris en mémoire, sans sauvegarde. Désactivée par défaut." kind:@"link"],
                 [self item:@"neuralPreviewImage" title:@"Dernière image analysée" detail:preview?@"Après activation, reprends le jeu quelques secondes puis reviens ici. L’image est figée pendant le menu.":@"Active l’aperçu pour vérifier le contenu effectivement capturé." kind:@"info"]]]

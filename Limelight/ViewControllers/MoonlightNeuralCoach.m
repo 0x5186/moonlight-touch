@@ -120,6 +120,8 @@ static NeuralOverlayRect NeuralMathRect(CGRect r) {
 @property (nonatomic, copy) NSString *status;
 @property (nonatomic) CGRect roi;
 @property (nonatomic, strong) NeuralDetectedObject *trackedObject;
+@property (nonatomic, strong) NeuralDetectedObject *waitingObject;
+@property (nonatomic) CGRect trackedRect;
 - (BOOL)isAlignedWithImageSize:(CGSize)imageSize;
 @end
 
@@ -157,10 +159,13 @@ static NeuralOverlayRect NeuralMathRect(CGRect r) {
             CGContextRestoreGState(context);
         }
         for (NeuralDetectedObject *object in self.observations) {
+            // A retained last-known box is shown separately as a dashed wait,
+            // not re-presented as a fresh model detection.
+            if (object==self.waitingObject) continue;
             BOOL tracked=object==self.trackedObject;
             [(tracked?[UIColor colorWithRed:1 green:.67 blue:.15 alpha:1]:green) setStroke];
             CGContextSetLineWidth(context,tracked?3.0:1.5);
-            CGRect box = object.boundingBox;
+            CGRect box = tracked && !CGRectIsEmpty(self.trackedRect)?self.trackedRect:object.boundingBox;
             NeuralOverlayRect rect;
             if (!NeuralOverlayProject((NeuralOverlayRect){box.origin.x,box.origin.y,box.size.width,box.size.height},
                                       width,height,&rect)) continue;
@@ -174,6 +179,25 @@ static NeuralOverlayRect NeuralMathRect(CGRect r) {
             [[UIColor colorWithWhite:0 alpha:.75] setFill];
             CGContextFillRect(context, CGRectMake(x,y,labelWidth,size.height+4));
             [text drawInRect:CGRectMake(x+4,y+2,MAX(0,labelWidth-8),size.height) withAttributes:labelAttributes];
+        }
+        if (self.waitingObject && !CGRectIsEmpty(self.trackedRect)) {
+            NeuralOverlayRect rect;
+            if (NeuralOverlayProject(NeuralMathRect(self.trackedRect),width,height,&rect)) {
+                CGContextSaveGState(context);
+                [[UIColor colorWithRed:1 green:.67 blue:.15 alpha:.8] setStroke];
+                CGFloat dashes[]={5,4};
+                CGContextSetLineDash(context,0,dashes,2);
+                CGContextSetLineWidth(context,2.0);
+                CGContextStrokeRect(context,CGRectMake(rect.x,rect.y,rect.width,rect.height));
+                CGContextRestoreGState(context);
+                NSString *waiting=@"Attente";
+                CGSize size=[waiting sizeWithAttributes:labelAttributes];
+                CGFloat x=MIN(MAX(0,rect.x),MAX(0,width-size.width-8));
+                CGFloat y=MAX(0,rect.y-size.height-4);
+                [[UIColor colorWithWhite:0 alpha:.75] setFill];
+                CGContextFillRect(context,CGRectMake(x,y,size.width+8,size.height+4));
+                [waiting drawAtPoint:CGPointMake(x+4,y+2) withAttributes:labelAttributes];
+            }
         }
     }
     NSString *status = self.status ?: @"Neural";
@@ -211,6 +235,8 @@ static NeuralOverlayRect NeuralMathRect(CGRect r) {
     BOOL _trackingEnabled, _trackingRelative, _trackingHeld, _trackingLost;
     double _trackingStart, _lastTrackingFrame;
     NeuralDetectedObject *_lockedObject;
+    NeuralTrackContinuity _trackingContinuity;
+    CGRect _trackingDisplayRect;
     // Protected by @synchronized(self): capture gates and statistics.
     BOOL _accepting, _paused, _busy, _hasPrevious;
     NSUInteger _generation, _target, _received, _processed, _busyDrops, _unsupported, _ocrCount, _ocrRuns;
@@ -276,7 +302,7 @@ static NeuralOverlayRect NeuralMathRect(CGRect r) {
     _trackingButton.accessibilityHint=@"Maintenir pour suivre un objet du bureau distant";
     _trackingButton.hidden=YES;
     [_trackingButton addTarget:self action:@selector(trackingPressed) forControlEvents:UIControlEventTouchDown];
-    [_trackingButton addTarget:self action:@selector(trackingReleased) forControlEvents:UIControlEventTouchUpInside|UIControlEventTouchUpOutside|UIControlEventTouchCancel|UIControlEventTouchDragExit];
+    [_trackingButton addTarget:self action:@selector(trackingReleased) forControlEvents:UIControlEventTouchUpInside|UIControlEventTouchUpOutside|UIControlEventTouchCancel];
     [view addSubview:_trackingButton];
     [NSLayoutConstraint activateConstraints:@[
         [_trackingButton.topAnchor constraintEqualToAnchor:view.safeAreaLayoutGuide.topAnchor constant:8],
@@ -308,34 +334,60 @@ static NeuralOverlayRect NeuralMathRect(CGRect r) {
     _trackingStart=CACurrentMediaTime();
     _lastTrackingFrame=0;
     _lockedObject=nil;
-    [_trackingButton setTitle:@"Relâcher" forState:UIControlStateNormal];
+    _trackingContinuity=(NeuralTrackContinuity){0};
+    _trackingDisplayRect=CGRectZero;
+    [_trackingButton setTitle:@"Attente" forState:UIControlStateNormal];
     _trackingButton.backgroundColor=[UIColor colorWithRed:.12 green:.43 blue:.75 alpha:.93];
 }
 - (void)trackingReleased {
     _trackingHeld=NO;
     _trackingLost=NO;
     _lockedObject=nil;
+    _trackingContinuity=(NeuralTrackContinuity){0};
+    _trackingDisplayRect=CGRectZero;
     _lastTrackingFrame=0;
     [_trackingButton setTitle:@"Suivre" forState:UIControlStateNormal];
     _trackingButton.backgroundColor=[UIColor colorWithWhite:.12 alpha:.88];
 }
+// A failed destination or connection is a hard stop, unlike an empty
+// detection frame. The user must release the hold before retrying.
 - (void)loseTracking {
     _trackingLost=YES;
     _lockedObject=nil;
-    [_trackingButton setTitle:@"Perdu" forState:UIControlStateNormal];
+    _trackingContinuity=(NeuralTrackContinuity){0};
+    _trackingDisplayRect=CGRectZero;
+    [_trackingButton setTitle:@"Arrêt" forState:UIControlStateNormal];
+}
+- (void)waitForTrackingAtTime:(double)now {
+    // Short gaps retain a matchable identity and the last display rectangle,
+    // but send absolutely no mouse events. After a longer gap the same
+    // held button waits for a new valid object near the region center.
+    NeuralTrackingMiss(&_trackingContinuity,now,.7);
+    if (!_trackingContinuity.hasLock) {
+        _lockedObject=nil;
+        _trackingDisplayRect=CGRectZero;
+    }
+    [_trackingButton setTitle:@"Attente" forState:UIControlStateNormal];
 }
 // Only one event per newly completed, fresh sample, and only while held.
 // There is no click or synthetic button press. Relative movement is a separate opt-in mode.
 - (void)updateTrackingWithObjects:(NSArray<NeuralDetectedObject *> *)objects
                              frame:(double)frame imageSize:(CGSize)imageSize roi:(CGRect)roi {
     if (!_trackingEnabled || !_trackingHeld || _trackingLost) return;
-    if (UIApplication.sharedApplication.applicationState!=UIApplicationStateActive ||
-        !frame || CACurrentMediaTime()-frame>.25 ||
+    if (UIApplication.sharedApplication.applicationState!=UIApplicationStateActive) {
+        [self trackingReleased];
+        return;
+    }
+    double now=CACurrentMediaTime();
+    if (!NeuralTrackingFrameFresh(now,frame) ||
         ![_detectionOverlay isAlignedWithImageSize:imageSize]) {
-        if (_lockedObject) [self loseTracking];
+        [self waitForTrackingAtTime:now];
         return;
     }
     if (frame<_trackingStart || frame<=_lastTrackingFrame) return;
+    // Expire only an old association, never the active physical hold.
+    if (_trackingContinuity.hasLock && now-_trackingContinuity.lastSeen>.7)
+        [self waitForTrackingAtTime:now];
     _lastTrackingFrame=frame;
     NeuralDetectedObject *candidate=nil;
     double best=INFINITY;
@@ -357,7 +409,7 @@ static NeuralOverlayRect NeuralMathRect(CGRect r) {
         if (score<best) { best=score; candidate=object; }
     }
     if (!candidate) {
-        if (_lockedObject) [self loseTracking];
+        [self waitForTrackingAtTime:now];
         return;
     }
     CGRect box=candidate.boundingBox;
@@ -365,8 +417,14 @@ static NeuralOverlayRect NeuralMathRect(CGRect r) {
                              (1.0-CGRectGetMidY(box))*_detectionOverlay.bounds.size.height);
     CGPoint inParent=[_detectionOverlay convertPoint:point toView:_detectionOverlay.superview];
     // Controller independently checks connection, menu state and video bounds.
-    if (!_cursorHandler || !_cursorHandler(inParent,_trackingRelative,_lockedObject==nil)) { [self loseTracking]; return; }
+    BOOL resetMotion=!_trackingContinuity.confirmed;
+    if (!_cursorHandler || !_cursorHandler(inParent,_trackingRelative,resetMotion)) { [self loseTracking]; return; }
+    // Smooth only the displayed box; input above uses this fresh detection.
+    NeuralOverlayRect blended=NeuralRectBlend(NeuralMathRect(_trackingDisplayRect),NeuralMathRect(box),.65);
+    _trackingDisplayRect=CGRectMake(blended.x,blended.y,blended.width,blended.height);
     _lockedObject=candidate;
+    NeuralTrackingConfirm(&_trackingContinuity,frame);
+    [_trackingButton setTitle:@"Relâcher" forState:UIControlStateNormal];
 }
 
 // Poll only the latest finished result on the main thread: no queued UI
@@ -384,6 +442,8 @@ static NeuralOverlayRect NeuralMathRect(CGRect r) {
             _detectionOverlay.hidden = YES;
             _detectionOverlay.observations = @[];
             _detectionOverlay.trackedObject=nil;
+            _detectionOverlay.waitingObject=nil;
+            _detectionOverlay.trackedRect=CGRectZero;
             _trackingButton.hidden=YES;
             [self trackingReleased];
             return;
@@ -404,13 +464,22 @@ static NeuralOverlayRect NeuralMathRect(CGRect r) {
     }
     _trackingButton.hidden=!_trackingEnabled || _state!=NeuralRunning || !_cursorHandler;
     [self updateTrackingWithObjects:observations frame:frame imageSize:imageSize roi:roi];
+    NeuralDetectedObject *confirmed=_trackingContinuity.confirmed?_lockedObject:nil;
+    NeuralDetectedObject *waiting=_trackingContinuity.hasLock && !_trackingContinuity.confirmed?_lockedObject:nil;
+    if (_trackingHeld && !_trackingLost) {
+        status=[status stringByAppendingString:confirmed?@" • suivi":@" • attente"];
+    }
     BOOL redraw = _detectionOverlay.hidden || _detectionOverlay.observations != observations ||
-                  _detectionOverlay.trackedObject!=_lockedObject || !CGRectEqualToRect(_detectionOverlay.roi,roi) ||
+                  _detectionOverlay.trackedObject!=confirmed || _detectionOverlay.waitingObject!=waiting ||
+                  !CGRectEqualToRect(_detectionOverlay.trackedRect,_trackingDisplayRect) ||
+                  !CGRectEqualToRect(_detectionOverlay.roi,roi) ||
                   !CGSizeEqualToSize(_detectionOverlay.imageSize,imageSize) ||
                   ![_detectionOverlay.status isEqualToString:status];
     if (redraw) {
         _detectionOverlay.observations = observations;
-        _detectionOverlay.trackedObject=_lockedObject;
+        _detectionOverlay.trackedObject=confirmed;
+        _detectionOverlay.waitingObject=waiting;
+        _detectionOverlay.trackedRect=_trackingDisplayRect;
         _detectionOverlay.roi=roi;
         _detectionOverlay.imageSize = imageSize;
         _detectionOverlay.status = status;
@@ -432,6 +501,8 @@ static NeuralOverlayRect NeuralMathRect(CGRect r) {
         _detectionOverlay.hidden = YES;
         _detectionOverlay.observations = @[];
         _detectionOverlay.trackedObject=nil;
+        _detectionOverlay.waitingObject=nil;
+        _detectionOverlay.trackedRect=CGRectZero;
         _trackingButton.hidden=YES;
         [self trackingReleased];
         return;
