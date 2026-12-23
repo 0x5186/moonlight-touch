@@ -4,6 +4,8 @@
 #import "NeuralOverlayMath.h"
 #import "NeuralM2Protocol.h"
 #import <CommonCrypto/CommonHMAC.h>
+#import <CommonCrypto/CommonDigest.h>
+#import <Security/Security.h>
 #include <arpa/inet.h>
 #include <sys/socket.h>
 #include <netinet/tcp.h>
@@ -231,7 +233,12 @@ static NeuralOverlayRect NeuralMathRect(CGRect r) {
 @property(nonatomic,copy) NSData *key;
 @property(nonatomic,copy) void (^stateChanged)(BOOL connected,BOOL pressed,double eventTime);
 @property(atomic) BOOL cancelled;
+@property(atomic,copy) NSString *submittedPIN;
+@property(nonatomic,copy) void (^requestPIN)(void);
+@property(nonatomic,copy) void (^verifiedPIN)(void);
+@property(nonatomic,copy) void (^pairingFinished)(NSData *key);
 - (void)run;
+- (void)runPairing;
 @end
 
 static BOOL NeuralM2WaitFD(int fd,short events,double deadline,NeuralM2Session *session) {
@@ -288,7 +295,102 @@ static int NeuralM2Connect(NeuralM2Session *session) {
     return fd;
 }
 
+static NSData *NeuralM2PairKey(const uint8_t server[81],const uint8_t client[81],SecKeyRef local) {
+    if (server[0]!=4) return nil;
+    NSDictionary *attributes=@{(__bridge id)kSecAttrKeyType:(__bridge id)kSecAttrKeyTypeECSECPrimeRandom,
+                               (__bridge id)kSecAttrKeyClass:(__bridge id)kSecAttrKeyClassPublic,
+                               (__bridge id)kSecAttrKeySizeInBits:@256};
+    NSData *point=[NSData dataWithBytes:server length:65];
+    SecKeyRef peer=SecKeyCreateWithData((__bridge CFDataRef)point,(__bridge CFDictionaryRef)attributes,NULL);
+    if (!peer) return nil;
+    CFDataRef raw=SecKeyCopyKeyExchangeResult(local,kSecKeyAlgorithmECDHKeyExchangeStandard,peer,
+                                               (__bridge CFDictionaryRef)@{},NULL);
+    CFRelease(peer);
+    if (!raw) return nil;
+    uint8_t digest[32], key[32], transcript[167];
+    if (CFDataGetLength(raw)!=32) { CFRelease(raw); return nil; }
+    CC_SHA256(CFDataGetBytePtr(raw),32,digest);
+    CFRelease(raw);
+    memcpy(transcript,"M2KEY",5);
+    memcpy(transcript+5,server,81);
+    memcpy(transcript+86,client,81);
+    CCHmac(kCCHmacAlgSHA256,digest,sizeof(digest),transcript,sizeof(transcript),key);
+    NSData *result=[NSData dataWithBytes:key length:sizeof(key)];
+    memset(digest,0,sizeof(digest)); memset(key,0,sizeof(key));
+    return result;
+}
+static void NeuralM2Commit(const char *role,const uint8_t reveal[81],uint8_t out[32]) {
+    uint8_t message[86];
+    memcpy(message,role,5);
+    memcpy(message+5,reveal,81);
+    CC_SHA256(message,sizeof(message),out);
+}
+static void NeuralM2PairTag(NSData *key,const char *label,uint8_t out[32]) {
+    CCHmac(kCCHmacAlgSHA256,key.bytes,key.length,label,strlen(label),out);
+}
 @implementation NeuralM2Session
+- (NSData *)performPairing:(int)fd {
+    NSDictionary *attributes=@{(__bridge id)kSecAttrKeyType:(__bridge id)kSecAttrKeyTypeECSECPrimeRandom,
+                               (__bridge id)kSecAttrKeySizeInBits:@256};
+    SecKeyRef local=SecKeyCreateRandomKey((__bridge CFDictionaryRef)attributes,NULL);
+    if (!local) return nil;
+    SecKeyRef publicKey=SecKeyCopyPublicKey(local);
+    CFDataRef point=publicKey?SecKeyCopyExternalRepresentation(publicKey,NULL):NULL;
+    if (publicKey) CFRelease(publicKey);
+    uint8_t client[81],server[81],commit[32],clientCommit[32],expected[32],mode='P';
+    BOOL ok=point && CFDataGetLength(point)==65 && CFDataGetBytePtr(point)[0]==4;
+    if (ok) memcpy(client,CFDataGetBytePtr(point),65);
+    if (point) CFRelease(point);
+    arc4random_buf(client+65,16);
+    if (ok) {
+        NeuralM2Commit("M2PI1",client,clientCommit);
+        ok=NeuralM2Transfer(fd,&mode,1,YES,.5,self) &&
+           NeuralM2Transfer(fd,commit,sizeof(commit),NO,2,self) &&
+           NeuralM2Transfer(fd,clientCommit,sizeof(clientCommit),YES,.5,self) &&
+           NeuralM2Transfer(fd,server,sizeof(server),NO,2,self);
+        if (ok) {
+            NeuralM2Commit("M2PH1",server,expected);
+            ok=NeuralM2TagEqual(commit,expected,sizeof(expected)) &&
+               NeuralM2Transfer(fd,client,sizeof(client),YES,.5,self);
+        }
+    }
+    NSData *key=ok?NeuralM2PairKey(server,client,local):nil;
+    CFRelease(local);
+    if (!key || self.cancelled) return nil;
+    NeuralM2PairTag(key,"M2PIN1",expected);
+    NSString *pin=[NSString stringWithFormat:@"%04u",NeuralM2PIN(expected)];
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (!self.cancelled && self.requestPIN) self.requestPIN();
+    });
+    double deadline=CACurrentMediaTime()+58;
+    while (!self.cancelled && !self.submittedPIN && CACurrentMediaTime()<deadline)
+        [NSThread sleepForTimeInterval:.05];
+    NSString *submitted=self.submittedPIN;
+    if (self.cancelled || !NeuralM2ValidPIN(submitted.UTF8String) || ![pin isEqualToString:submitted]) return nil;
+    NeuralM2PairTag(key,"M2PAIRCLIENT1",expected);
+    if (!NeuralM2Transfer(fd,expected,sizeof(expected),YES,.5,self)) return nil;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (!self.cancelled && self.verifiedPIN) self.verifiedPIN();
+    });
+    uint8_t proof[32];
+    NeuralM2PairTag(key,"M2PAIRHOST1",expected);
+    if (!NeuralM2Transfer(fd,proof,sizeof(proof),NO,60,self) ||
+        !NeuralM2TagEqual(proof,expected,sizeof(proof))) return nil;
+    NeuralM2PairTag(key,"M2PAIRACK1",expected);
+    if (!NeuralM2Transfer(fd,expected,sizeof(expected),YES,.5,self)) return nil;
+    return key;
+}
+- (void)runPairing {
+    @autoreleasepool {
+        int fd=NeuralM2Connect(self);
+        NSData *key=fd>=0?[self performPairing:fd]:nil;
+        if (fd>=0) close(fd);
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (!self.cancelled && self.pairingFinished) self.pairingFinished(key);
+        });
+    }
+}
+
 - (void)publishConnected:(BOOL)connected pressed:(BOOL)pressed {
     double time=CACurrentMediaTime();
     dispatch_async(dispatch_get_main_queue(), ^{
@@ -303,7 +405,8 @@ static int NeuralM2Connect(NeuralM2Session *session) {
             if (fd>=0) {
                 NSData *key=self.key;
                 uint8_t server[NeuralM2NonceSize], reply[NeuralM2ClientPacketSize], auth[NeuralM2AuthMessageSize];
-                BOOL ok=NeuralM2Transfer(fd,server,sizeof(server),NO,1.5,self);
+                uint8_t mode='S';
+                BOOL ok=NeuralM2Transfer(fd,&mode,1,YES,.5,self) && NeuralM2Transfer(fd,server,sizeof(server),NO,1.5,self);
                 if (ok) {
                     arc4random_buf(reply,NeuralM2NonceSize);
                     NeuralM2AuthMessage(server,reply,auth);
@@ -366,7 +469,7 @@ static int NeuralM2Connect(NeuralM2Session *session) {
     // Main-thread bridge configuration and exclusive hold ownership.
     NSString *_m2Host;
     NSData *_m2Key;
-    NeuralM2Session *_m2Session;
+    NeuralM2Session *_m2Session, *_m2PairSession;
     BOOL _m2Connected, _trackingOwnerM2;
     NeuralM2Trigger _m2Trigger;
     // Protected by @synchronized(self): capture gates and statistics.
@@ -458,29 +561,55 @@ static int NeuralM2Connect(NeuralM2Session *session) {
     _trackingButton.accessibilityHint=_trackingRelative?@"Maintenir pour suivre un objet dans la démo 3D plein écran":@"Maintenir pour suivre un objet du bureau distant";
     [self updateDetectionOverlayTimer];
 }
-- (BOOL)configureM2BridgeHost:(NSString *)host key:(NSString *)key {
+- (BOOL)beginM2PairingHost:(NSString *)host
+               requestPIN:(void (^)(void))requestPIN
+              verifiedPIN:(void (^)(void))verifiedPIN
+               completion:(void (^)(BOOL,NSString *))completion {
     NSAssert(NSThread.isMainThread,@"Pairing must be configured on main thread");
     host=[host stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
-    key=[key stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
-    if (!host.length || !key.length) return NO;
     struct in_addr address;
-    uint8_t decoded[16];
-    if (inet_pton(AF_INET,host.UTF8String,&address)!=1 ||
-        !NeuralM2PrivateIPv4(ntohl(address.s_addr)) || !NeuralM2ParseKey(key.UTF8String,decoded)) return NO;
-    [self stopM2Bridge];
-    _m2Host=[host copy];
-    _m2Key=[NSData dataWithBytes:decoded length:sizeof(decoded)];
-    memset(decoded,0,sizeof(decoded));
-    [self updateM2Bridge];
+    if (!host.length || inet_pton(AF_INET,host.UTF8String,&address)!=1 ||
+        !NeuralM2PrivateIPv4(ntohl(address.s_addr))) return NO;
+    [self clearM2Bridge];
+    NeuralM2Session *session=[NeuralM2Session new];
+    session.host=host;
+    session.requestPIN=requestPIN;
+    session.verifiedPIN=verifiedPIN;
+    _m2PairSession=session;
+    __weak MoonlightNeuralCoach *weakSelf=self;
+    __weak NeuralM2Session *weakSession=session;
+    session.pairingFinished=^(NSData *key) {
+        MoonlightNeuralCoach *coach=weakSelf;
+        NeuralM2Session *active=weakSession;
+        if (!coach || !active || coach->_m2PairSession!=active) return;
+        coach->_m2PairSession=nil;
+        BOOL success=key.length==NeuralM2PairKeySize;
+        if (success) {
+            coach->_m2Host=[active.host copy];
+            coach->_m2Key=key;
+            [coach updateM2Bridge];
+        }
+        if (completion) completion(success,success?@"M2 PC associé pour cette session.":@"Association interrompue, PIN incorrect ou validation PC expirée. Réessaie.");
+    };
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY,0), ^{ [session runPairing]; });
     return YES;
+}
+- (void)submitM2PairingPIN:(NSString *)pin {
+    NSAssert(NSThread.isMainThread,@"Pairing must run on main thread");
+    _m2PairSession.submittedPIN=pin?:@"";
+}
+- (void)cancelM2Pairing {
+    _m2PairSession.cancelled=YES;
+    _m2PairSession=nil;
 }
 - (void)clearM2Bridge {
     NSAssert(NSThread.isMainThread,@"Pairing must be cleared on main thread");
+    [self cancelM2Pairing];
     [self stopM2Bridge];
     _m2Host=nil;
     _m2Key=nil;
 }
-- (BOOL)isM2BridgeConfigured { return _m2Host!=nil && _m2Key.length==16; }
+- (BOOL)isM2BridgeConfigured { return _m2Host!=nil && _m2Key.length==NeuralM2PairKeySize; }
 - (NSString *)m2BridgeHost { return _m2Host; }
 - (void)stopM2Bridge {
     _m2Session.cancelled=YES;
@@ -739,6 +868,7 @@ static int NeuralM2Connect(NeuralM2Session *session) {
 
 - (void)setPaused:(BOOL)paused {
     NSAssert(NSThread.isMainThread, @"Neural lifecycle must run on main thread");
+    [self cancelM2Pairing];
     if (paused) [self trackingReleased];
     @synchronized (self) {
         if (_paused != paused) {
@@ -1137,6 +1267,7 @@ static int NeuralM2Connect(NeuralM2Session *session) {
 }
 
 - (void)dealloc {
+    _m2PairSession.cancelled=YES;
     _m2Session.cancelled=YES;
 }
 - (NSString *)report {

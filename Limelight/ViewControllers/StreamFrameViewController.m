@@ -333,7 +333,7 @@ typedef NS_ENUM(NSInteger, TouchMenuPage) {
     if (self.page==TouchMenuNeural) {
         BOOL preview=[self.neuralCoach isPreviewEnabled];
         return @[
-            [self group:@"Détection Core ML · V0.9" rows:@[
+            [self group:@"Détection Core ML · V0.10" rows:@[
                 [self item:@"neuralDetect30" title:@"Activer la détection · 30 i/s" detail:@"Utilise le modèle importé dans Neural Studio. Rectangles et mesures en direct, sans envoyer de commandes au PC." kind:@"link"],
                 [self item:@"neuralDetect15" title:@"Activer la détection · 15 i/s" detail:@"Mode de test à charge réduite. Cadence réelle variable." kind:@"link"]]],
             [self group:@"Zone de détection" rows:@[
@@ -345,16 +345,17 @@ typedef NS_ENUM(NSInteger, TouchMenuPage) {
                 [self item:@"neuralTrack30" title:@"Suivi du curseur absolu · 30 i/s" detail:@"Pour le bureau, avec le curseur libre. Maintiens Suivre : une perte temporaire ne termine plus le suivi. Aucun clic." kind:@"link"]]],
             [self group:@"Démo 3D personnelle · caméra relative" rows:@[
                 [self item:@"neuralRelative30" title:@"Activer le suivi relatif · 30 i/s" detail:@"Pour ta démo 3D plein écran à souris verrouillée. Maintiens Suivre pour attendre et reprendre sur une nouvelle détection valide. Ne pas utiliser pour le bureau." kind:@"link"],
-                [self slider:@"NeuralRelativeMaxStep" title:@"Déplacement maximal" detail:@"Limite de mouvement par image et par axe. Commence à 4." min:1 max:12 step:1 fallback:4 unit:@" unités"],
+                [self slider:@"NeuralRelativeMaxStep" title:@"Déplacement maximal" detail:@"Limite par image et par axe. Commence à 16, puis augmente progressivement." min:1 max:80 step:1 fallback:16 unit:@" unités"],
+                [self slider:@"NeuralRelativeGain" title:@"Réactivité" detail:@"Augmente la correction pour un même écart. Garde la limite de déplacement." min:100 max:400 step:25 fallback:200 unit:@" %"],
                 [self slider:@"NeuralRelativeSmoothing" title:@"Lissage" detail:@"Plus élevé = mouvement plus progressif, mais plus lent à réagir." min:0 max:90 step:5 fallback:50 unit:@" %"]]],
             [self group:@"Souris physique du PC · réseau local" rows:@[
-                [self item:@"neuralM2Pair" title:@"Configurer M2 PC" detail:[self.neuralCoach isM2BridgeConfigured]?[NSString stringWithFormat:@"Hôte %@ configuré pour cette session. Le compagnon se connecte uniquement en mode suivi.",[self.neuralCoach m2BridgeHost]]:@"Lance le compagnon Windows, puis saisis son IP privée et son code temporaire. Le clic droit Windows reste normal." kind:@"link"],
-                [self item:@"neuralM2Clear" title:@"Déconnecter M2 PC" detail:@"Désactive la liaison et oublie le code de cette session." kind:@"link"]]],
+                [self item:@"neuralM2Pair" title:@"Configurer M2 PC" detail:[self.neuralCoach isM2BridgeConfigured]?[NSString stringWithFormat:@"Hôte %@ configuré pour cette session. Le compagnon se connecte uniquement en mode suivi.",[self.neuralCoach m2BridgeHost]]:@"Lance le compagnon Windows, saisis son IP puis le PIN à quatre chiffres et valide sur le PC. Le clic droit Windows reste normal." kind:@"link"],
+                [self item:@"neuralM2Clear" title:@"Déconnecter M2 PC" detail:@"Désactive la liaison et oublie la clé de cette session." kind:@"link"]]],
             [self group:@"Analyse locale" rows:@[
                 [self item:@"neural30" title:@"Démarrer / passer à 30 i/s" detail:@"Mode recommandé. Capture de l’écran de Moonlight après autorisation iOS." kind:@"link"],
                 [self item:@"neural60" title:@"Démarrer / passer à 60 i/s" detail:@"Mode performance expérimental. Cadence réelle variable." kind:@"link"],
                 [self item:@"neuralStop" title:@"Arrêter l’analyse et la détection" detail:@"Libère la capture. Aucun enregistrement ni envoi de vidéo." kind:@"danger"]]],
-            [self group:@"Diagnostic" rows:@[[self item:@"neuralReport" title:@"Mesures de la session · V0.9" detail:[self.neuralCoach report] kind:@"info"]]],
+            [self group:@"Diagnostic" rows:@[[self item:@"neuralReport" title:@"Mesures de la session · V0.10" detail:[self.neuralCoach report] kind:@"info"]]],
             [self group:@"Aperçu local" rows:@[
                 [self item:@"neuralPreviewToggle" title:preview?@"Désactiver l’aperçu":@"Activer l’aperçu" detail:@"Une miniature en niveaux de gris en mémoire, sans sauvegarde. Désactivée par défaut." kind:@"link"],
                 [self item:@"neuralPreviewImage" title:@"Dernière image analysée" detail:preview?@"Après activation, reprends le jeu quelques secondes puis reviens ici. L’image est figée pendant le menu.":@"Active l’aperçu pour vérifier le contenu effectivement capturé." kind:@"info"]]]
@@ -713,7 +714,7 @@ typedef NS_ENUM(NSInteger, TouchMenuPage) {
 }
 - (void)configureNeuralM2Bridge {
     UIAlertController *dialog=[UIAlertController alertControllerWithTitle:@"M2 PC"
-        message:@"Recopie l’adresse IPv4 privée et le code affichés par le compagnon Windows. Ils restent en mémoire uniquement pour cette session." preferredStyle:UIAlertControllerStyleAlert];
+        message:@"Lance le nouveau compagnon Windows. Saisis son IPv4 privée pour faire apparaître le PIN sur le PC." preferredStyle:UIAlertControllerStyleAlert];
     [dialog addTextFieldWithConfigurationHandler:^(UITextField *field) {
         field.placeholder=@"192.168.x.x";
         field.keyboardType=UIKeyboardTypeNumbersAndPunctuation;
@@ -721,32 +722,69 @@ typedef NS_ENUM(NSInteger, TouchMenuPage) {
         field.text=[self.neuralCoach m2BridgeHost];
         field.accessibilityLabel=@"Adresse IP du PC";
     }];
-    [dialog addTextFieldWithConfigurationHandler:^(UITextField *field) {
-        field.placeholder=@"Code de 32 caractères";
-        field.autocapitalizationType=UITextAutocapitalizationTypeNone;
-        field.autocorrectionType=UITextAutocorrectionTypeNo;
-        field.secureTextEntry=YES;
-        field.accessibilityLabel=@"Code d’association";
-    }];
     [dialog addAction:[UIAlertAction actionWithTitle:@"Annuler" style:UIAlertActionStyleCancel handler:nil]];
     __weak TouchStreamSettingsController *weakSelf=self;
     __weak UIAlertController *weakDialog=dialog;
     [dialog addAction:[UIAlertAction actionWithTitle:@"Associer" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
         TouchStreamSettingsController *controller=weakSelf;
-        NSArray<UITextField *> *fields=weakDialog.textFields;
-        if (!controller || fields.count!=2) return;
-        if ([controller.neuralCoach configureM2BridgeHost:fields[0].text?:@"" key:fields[1].text?:@""]) {
-            [controller reloadPage];
-        } else {
-            // Present after the pairing dialog has dismissed.
+        if (!controller) return;
+        NSString *host=weakDialog.textFields.firstObject.text?:@"";
+        __block BOOL finished=NO;
+        __block __weak UIAlertController *pairAlert=nil;
+        void (^showResult)(BOOL,NSString *)=^(BOOL success,NSString *message) {
+            if (finished) return;
+            finished=YES;
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(.35*NSEC_PER_SEC)),dispatch_get_main_queue(), ^{
-                if (!controller.view.window || controller.presentedViewController) return;
-                UIAlertController *error=[UIAlertController alertControllerWithTitle:@"Association invalide"
-                    message:@"Utilise une IPv4 privée du PC et le code hexadécimal de 32 caractères affiché." preferredStyle:UIAlertControllerStyleAlert];
-                [error addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
-                [controller presentViewController:error animated:YES completion:nil];
+                TouchStreamSettingsController *c=weakSelf;
+                if (!c.view.window) return;
+                [c reloadPage];
+                void (^presentResult)(void)=^{
+                    if (!c.view.window || c.presentedViewController) return;
+                    UIAlertController *result=[UIAlertController alertControllerWithTitle:success?@"Association réussie":@"Association interrompue" message:message preferredStyle:UIAlertControllerStyleAlert];
+                    [result addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
+                    [c presentViewController:result animated:YES completion:nil];
+                };
+                if (pairAlert && c.presentedViewController==pairAlert)
+                    [c dismissViewControllerAnimated:YES completion:presentResult];
+                else presentResult();
             });
-        }
+        };
+        BOOL started=[controller.neuralCoach beginM2PairingHost:host requestPIN:^{
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(.4*NSEC_PER_SEC)),dispatch_get_main_queue(), ^{
+                TouchStreamSettingsController *c=weakSelf;
+                if (finished) return;
+                if (!c.view.window || c.presentedViewController) { [c.neuralCoach cancelM2Pairing]; return; }
+                UIAlertController *pin=[UIAlertController alertControllerWithTitle:@"PIN M2 PC"
+                    message:@"Saisis les quatre chiffres qui viennent de s’afficher sur TON PC." preferredStyle:UIAlertControllerStyleAlert];
+                [pin addTextFieldWithConfigurationHandler:^(UITextField *field) {
+                    field.placeholder=@"0000";
+                    field.keyboardType=UIKeyboardTypeNumberPad;
+                    field.accessibilityLabel=@"PIN à quatre chiffres";
+                }];
+                [pin addAction:[UIAlertAction actionWithTitle:@"Annuler" style:UIAlertActionStyleCancel handler:^(UIAlertAction *a) {
+                    finished=YES; [weakSelf.neuralCoach cancelM2Pairing];
+                }]];
+                __weak UIAlertController *weakPIN=pin;
+                [pin addAction:[UIAlertAction actionWithTitle:@"Valider" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+                    [weakSelf.neuralCoach submitM2PairingPIN:weakPIN.textFields.firstObject.text?:@""];
+                }]];
+                pairAlert=pin;
+                [c presentViewController:pin animated:YES completion:nil];
+            });
+        } verifiedPIN:^{
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(.4*NSEC_PER_SEC)),dispatch_get_main_queue(), ^{
+                TouchStreamSettingsController *c=weakSelf;
+                if (finished || !c.view.window || c.presentedViewController) return;
+                UIAlertController *pending=[UIAlertController alertControllerWithTitle:@"PIN correct"
+                    message:@"Confirme maintenant avec Y sur TON PC. Ne confirme que si cet écran affiche PIN correct." preferredStyle:UIAlertControllerStyleAlert];
+                [pending addAction:[UIAlertAction actionWithTitle:@"Annuler" style:UIAlertActionStyleCancel handler:^(UIAlertAction *a) {
+                    finished=YES; [weakSelf.neuralCoach cancelM2Pairing];
+                }]];
+                pairAlert=pending;
+                [c presentViewController:pending animated:YES completion:nil];
+            });
+        } completion:showResult];
+        if (!started) showResult(NO,@"Entre une adresse IPv4 privée valide.");
     }]];
     [self presentViewController:dialog animated:YES completion:nil];
 }

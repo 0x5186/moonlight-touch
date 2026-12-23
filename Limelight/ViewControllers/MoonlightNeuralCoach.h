@@ -18,7 +18,12 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)setCursorHandler:(BOOL (^ _Nullable)(CGPoint location, BOOL relative, BOOL firstFrame))handler;
 - (void)setTrackingEnabled:(BOOL)enabled relative:(BOOL)relative;
 // Session-only pairing to an explicitly chosen private IPv4 Windows host.
-- (BOOL)configureM2BridgeHost:(NSString *)host key:(NSString *)key;
+- (BOOL)beginM2PairingHost:(NSString *)host
+               requestPIN:(void (^)(void))requestPIN
+                verifiedPIN:(void (^)(void))verifiedPIN
+                completion:(void (^)(BOOL success, NSString *message))completion;
+- (void)submitM2PairingPIN:(NSString *)pin;
+- (void)cancelM2Pairing;
 - (void)clearM2Bridge;
 - (BOOL)isM2BridgeConfigured;
 - (nullable NSString *)m2BridgeHost;

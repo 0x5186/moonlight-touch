@@ -1,6 +1,12 @@
 # Moonlight Neural — prototype 0.9 (iOS)
 
-## New in 0.9: optional PC M2 companion on a private LAN
+## New in 0.10: faster relative mode and four-digit local pairing
+
+The relative mode now has a configurable maximum of 1–80 motion counts per axis per freshly confirmed frame (new default: 16) and an independent 100–400% response setting (default: 200%). Existing preferences are preserved. Start with 16–20 counts, increase step by step, and release if the cursor overcorrects. Motion remains bounded and stops on release, stale detection, or disconnect. This does not change Core ML inference cadence or the observed lock rules.
+
+**Update both the iOS app and the Windows script.** The previous 32-hex-character bridge protocol is not compatible with this version.
+
+## Optional PC M2 companion on a private LAN
 
 This companion is for your own remote desktop or personal demo, not an input override. A mouse plugged into Windows continues to click and move normally. The helper reads only the current physical right-button state via Windows GetAsyncKeyState (high bit; Windows reports the button state rather than a unique hardware device). It sends no synthetic clicks, installs no drivers or hooks, and does not redirect motion or read keyboard input.
 
@@ -10,11 +16,11 @@ On the Windows PC, from the updated repository directory in **PowerShell**:
 powershell -NoProfile -File .\host-tools\NeuralM2Bridge.ps1
 ```
 
-Choose the PC's Wi-Fi or Ethernet private IPv4 address from the list (not a virtual WSL adapter). Keep the PowerShell window open; the companion displays a temporary random pairing code. If Windows Firewall prompts, allow only the private network; do not make a public firewall rule or forward port 48090. The listener binds to the chosen private address and serves one authenticated client.
+Choose the PC's Wi-Fi or Ethernet private IPv4 address from the list (not a virtual WSL adapter). Keep the PowerShell window open; the companion displays its IPv4 address and waits for a pairing request. If Windows Firewall prompts, allow only the private network; do not make a public firewall rule or forward port 48090. The listener binds to the chosen private address and serves one authenticated client.
 
-On the iPhone, in stream settings → **Moonlight Neural → Souris physique du PC · réseau local → Configurer M2 PC**, enter the PC IPv4 and displayed code. Select the desktop cursor or personal full-screen 3D demo tracking option. The connection is active only during the opted-in tracking mode. Release M2 after association, then hold it to activate the existing Suivre behavior. Release it to stop. The temporary touch button still works; a hold has a single owner so a touch release does not cancel an active M2 hold. No normal Windows input binding is modified.
+On the iPhone, in stream settings → **Moonlight Neural → Souris physique du PC · réseau local → Configurer M2 PC**, enter the PC IPv4. A temporary four-digit PIN appears in Windows; enter it on the iPhone. Only once your own iPhone displays **PIN correct**, press Y in the Windows console to approve within 55 seconds. Do not approve unsolicited requests. Select the desktop cursor or personal full-screen 3D demo tracking option. The connection is active only during the opted-in tracking mode. Release M2 after association, then hold it to activate the existing Suivre behavior. Release it to stop. The temporary touch button still works; a hold has a single owner so a touch release does not cancel an active M2 hold. No normal Windows input binding is modified.
 
-A random challenge and HMAC-SHA256 signed, monotonic state messages authenticate the local connection (the button state itself is not encrypted). A heartbeat timeout of 350 ms closes the connection and cancels an active M2 hold. Reconnection requires a newly observed released state before an app can trigger the next hold. A stream menu, pause, disconnect, or manual **Déconnecter M2 PC** cancels the bridge. The pairing secret is session-only, held in memory; no token is written to app preferences or Git. Stop the Windows companion with Ctrl+C or close its window. Use only a trusted, shared local network; no internet port forwarding.
+A random challenge and HMAC-SHA256 signed, monotonic state messages authenticate the local connection (the button state itself is not encrypted). A heartbeat timeout of 350 ms closes the connection and cancels an active M2 hold. Reconnection requires a newly observed released state before an app can trigger the next hold. A stream menu, pause, disconnect, or manual **Déconnecter M2 PC** cancels the bridge. Pairing uses ephemeral P-256 key agreement with both public points committed before reveal, a four-digit short authentication comparison, and explicit Windows approval. The PIN is not the HMAC key; the derived 256-bit session key is held in memory only. This is a local pairing protocol, not an independently audited security product. Stop the Windows companion with Ctrl+C or close its window. Use only a trusted, shared local network; no internet port forwarding.
 
 The protocol's C helpers have portable tests. Test the actual Windows PowerShell companion and iPhone build/connection before relying on it; their network and input behavior cannot be validated by the portable tests alone.
 
@@ -38,7 +44,7 @@ The 0.6 desktop cursor mode sends absolute mouse positions. A browser demo using
 
 For your own full-screen 3D demo with captured mouse input, select **Moonlight Neural → Analyse vidéo et détection → Démo 3D personnelle · caméra relative → Activer le suivi relatif · 30 i/s**. Keep the demo viewport centered and do not zoom the stream. Hold **Suivre** to test; release immediately if motion is incorrect. The region and lock behavior are the same as the desktop mode. No clicks or existing button binding changes are made.
 
-The relative mode sends only bounded motion counts based on the object's offset from the center of the streamed video, with a small dead zone, optional smoothing and filter reset on each new hold. The default limit is 4 counts per frame per axis (configurable from 1 to 12) and smoothing is 50% (0–90%). Host sensitivity depends on the demo, so start with the low default. Motion stops when the hold ends or the lock is lost. No claim is made that the game is detected or that pointer lock is detected automatically: choose the appropriate mode yourself. Test on-device first; the portable tests check direction, caps, dead zone, reset, invalid data and fractional movement.
+The relative mode sends only bounded motion counts based on the object's offset from the center of the streamed video, with a small dead zone, optional smoothing and filter reset on each new hold. The original 0.7 limit was 4 counts per frame per axis (1–12); V0.10 raises the limit to 80 and adds independent response gain. Smoothing is 50% (0–90%). Host sensitivity depends on the demo, so start with the low default. Motion stops when the hold ends or the lock is lost. No claim is made that the game is detected or that pointer lock is detected automatically: choose the appropriate mode yourself. Test on-device first; the portable tests check direction, caps, dead zone, reset, invalid data and fractional movement.
 
 The section below documents the previous desktop prototype.
 

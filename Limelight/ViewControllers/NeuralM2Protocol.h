@@ -7,28 +7,26 @@
 #include <string.h>
 
 // The companion is opt-in, private IPv4 only. Fixed-size binary protocol:
-// server nonce (16), client nonce (16) + auth tag (32), then signed states
+// P: committed ephemeral P-256 pairing; S: authenticated state connection.
+// State connection: server nonce (16), client nonce (16) + auth tag (32), then signed states
 // (8-byte network-order sequence + 1-byte M2 state + 32-byte HMAC-SHA256).
 enum { NeuralM2Port=48090, NeuralM2NonceSize=16, NeuralM2TagSize=32,
        NeuralM2AuthMessageSize=36, NeuralM2StateMessageSize=45,
-       NeuralM2ClientPacketSize=48, NeuralM2StatePacketSize=41 };
+       NeuralM2ClientPacketSize=48, NeuralM2StatePacketSize=41,
+       NeuralM2PairRevealSize=81, NeuralM2PairKeySize=32 };
 
 static inline bool NeuralM2PrivateIPv4(uint32_t address) {
     return (address>>24)==10 || (address>>20)==0xac1 || (address>>16)==0xc0a8;
 }
-static inline int NeuralM2HexDigit(char ch) {
-    if (ch>='0' && ch<='9') return ch-'0';
-    if (ch>='a' && ch<='f') return ch-'a'+10;
-    if (ch>='A' && ch<='F') return ch-'A'+10;
-    return -1;
+// The displayed SAS is not a key: both endpoints independently derive it
+// from the ephemeral key agreement and the committed transcript.
+static inline unsigned NeuralM2PIN(const uint8_t tag[32]) {
+    uint32_t value=((uint32_t)tag[0]<<24)|((uint32_t)tag[1]<<16)|((uint32_t)tag[2]<<8)|tag[3];
+    return value%10000;
 }
-static inline bool NeuralM2ParseKey(const char *text,uint8_t key[16]) {
-    if (!text || !key || strlen(text)!=32) return false;
-    for (size_t i=0;i<16;i++) {
-        int a=NeuralM2HexDigit(text[2*i]), b=NeuralM2HexDigit(text[2*i+1]);
-        if (a<0 || b<0) return false;
-        key[i]=(uint8_t)((a<<4)|b);
-    }
+static inline bool NeuralM2ValidPIN(const char *text) {
+    if (!text || strlen(text)!=4) return false;
+    for (size_t i=0;i<4;i++) if (text[i]<'0' || text[i]>'9') return false;
     return true;
 }
 static inline void NeuralM2AuthMessage(const uint8_t server[16],const uint8_t client[16],

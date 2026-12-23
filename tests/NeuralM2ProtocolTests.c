@@ -9,11 +9,13 @@ int main(void) {
     assert(!NeuralM2PrivateIPv4(0xac200001));
     assert(!NeuralM2PrivateIPv4(0x7f000001));
     assert(!NeuralM2PrivateIPv4(0x08080808));
-    uint8_t key[16];
-    assert(NeuralM2ParseKey("000102030405060708090a0B0c0D0e0F",key));
-    for (unsigned i=0;i<16;i++) assert(key[i]==i);
-    assert(!NeuralM2ParseKey("abcd",key));
-    assert(!NeuralM2ParseKey("000102030405060708090a0B0c0D0e0Z",key));
+    uint8_t tag[32]={0,0,0x27,0x11};
+    assert(NeuralM2PIN(tag)==1);
+    memset(tag,0xff,sizeof(tag));
+    assert(NeuralM2PIN(tag)==7295);
+    assert(NeuralM2ValidPIN("0001"));
+    assert(!NeuralM2ValidPIN("12345"));
+    assert(!NeuralM2ValidPIN("12a4"));
     uint8_t server[16]={1}, client[16]={2}, auth[NeuralM2AuthMessageSize];
     NeuralM2AuthMessage(server,client,auth);
     assert(!memcmp(auth,"M2C1",4) && auth[4]==1 && auth[20]==2);

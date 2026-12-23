@@ -58,6 +58,17 @@ int main(void) {
     assert(smallTotal>0 && smallTotal<40);
     d=NeuralRelativeMotionStep(&motion,.01,-.01,4,50);
     assert(d.x==0 && d.y==0);
+    motion=(NeuralRelativeMotion){0};
+    d=NeuralRelativeMotionStepWithGain(&motion,1,-1,40,0,2);
+    assert(d.x==40 && d.y==-40);
+    d=NeuralRelativeMotionStepWithGain(&motion,1,-1,1000,0,4);
+    assert(d.x==80 && d.y==-80);
+    motion=(NeuralRelativeMotion){0};
+    d=NeuralRelativeMotionStepWithGain(&motion,.1,-.1,40,0,2);
+    assert(d.x==8 && d.y==-8);
+    motion=(NeuralRelativeMotion){0};
+    d=NeuralRelativeMotionStepWithGain(&motion,.1,-.1,40,0,4);
+    assert(d.x==16 && d.y==-16);
     NeuralTrackContinuity hold={0};
     assert(!hold.hasLock && !hold.confirmed);
     assert(NeuralTrackingFrameFresh(1.3,1.0));

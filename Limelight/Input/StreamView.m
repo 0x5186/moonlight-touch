@@ -707,9 +707,10 @@ static const double X1_MOUSE_SPEED_DIVISOR = 2.5;
     double errorX=(location.x-CGRectGetMidX(video))/(size.width/2);
     double errorY=(location.y-CGRectGetMidY(video))/(size.height/2);
     NSUserDefaults *defaults=NSUserDefaults.standardUserDefaults;
-    double cap=[defaults objectForKey:@"NeuralRelativeMaxStep"]?[defaults doubleForKey:@"NeuralRelativeMaxStep"]:4;
+    double cap=[defaults objectForKey:@"NeuralRelativeMaxStep"]?[defaults doubleForKey:@"NeuralRelativeMaxStep"]:16;
     double smooth=[defaults objectForKey:@"NeuralRelativeSmoothing"]?[defaults doubleForKey:@"NeuralRelativeSmoothing"]:50;
-    NeuralRelativeDelta delta=NeuralRelativeMotionStep(&neuralRelativeMotion,errorX,errorY,cap,smooth);
+    double gain=[defaults objectForKey:@"NeuralRelativeGain"]?[defaults doubleForKey:@"NeuralRelativeGain"]:200;
+    NeuralRelativeDelta delta=NeuralRelativeMotionStepWithGain(&neuralRelativeMotion,errorX,errorY,cap,smooth,gain/100.0);
     if (!delta.x && !delta.y) return YES;
     return LiSendMouseMoveEvent((short)delta.x,(short)delta.y)==0;
 }
