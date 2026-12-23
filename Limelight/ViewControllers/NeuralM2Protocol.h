@@ -9,6 +9,7 @@
 // The companion is opt-in, private IPv4 only. Fixed-size binary protocol:
 // P: committed ephemeral P-256 pairing; S: legacy M2 state; K: selected shortcut.
 // K uses nonce + one virtual-key byte + tag; key is included in M2K1 authentication.
+// L: multiple selected shortcuts, authenticated fixed-size key list; host sends only OR state.
 // No text keys or keyboard event streams are supported.
 // State connection: server nonce (16), client nonce (16) + auth tag (32), then signed states
 // (8-byte network-order sequence + 1-byte M2 state + 32-byte HMAC-SHA256).
@@ -16,7 +17,8 @@ enum { NeuralM2Port=48090, NeuralM2NonceSize=16, NeuralM2TagSize=32,
        NeuralM2AuthMessageSize=36, NeuralM2StateMessageSize=45,
        NeuralM2ClientPacketSize=48, NeuralM2StatePacketSize=41,
        NeuralM2PairRevealSize=81, NeuralM2PairKeySize=32,
-       NeuralM2KeyAuthMessageSize=37, NeuralM2KeyClientPacketSize=49 };
+       NeuralM2KeyAuthMessageSize=37, NeuralM2KeyClientPacketSize=49,
+       NeuralM2MaxTriggerKeys=6, NeuralM2ListAuthMessageSize=42, NeuralM2ListClientPacketSize=54 };
 
 static inline bool NeuralM2PrivateIPv4(uint32_t address) {
     return (address>>24)==10 || (address>>20)==0xac1 || (address>>16)==0xc0a8;
@@ -50,6 +52,27 @@ static inline void NeuralM2KeyAuthMessage(const uint8_t server[16],const uint8_t
     memcpy(out+4,server,16);
     memcpy(out+20,client,16);
     out[36]=key;
+}
+// Canonical list: strictly ascending allowed keys, at least one, zero padding.
+static inline bool NeuralM2ValidTriggerList(const uint8_t keys[NeuralM2MaxTriggerKeys]) {
+    if (!keys || !keys[0]) return false;
+    bool ended=false;
+    unsigned previous=0;
+    for (size_t i=0;i<NeuralM2MaxTriggerKeys;i++) {
+        unsigned key=keys[i];
+        if (!key) { ended=true; continue; }
+        if (ended || key<=previous || !NeuralM2ValidTriggerKey(key)) return false;
+        previous=key;
+    }
+    return true;
+}
+static inline void NeuralM2ListAuthMessage(const uint8_t server[16],const uint8_t client[16],
+                                           const uint8_t keys[NeuralM2MaxTriggerKeys],
+                                           uint8_t out[NeuralM2ListAuthMessageSize]) {
+    memcpy(out,"M2L1",4);
+    memcpy(out+4,server,16);
+    memcpy(out+20,client,16);
+    memcpy(out+36,keys,NeuralM2MaxTriggerKeys);
 }
 static inline void NeuralM2StateMessage(const uint8_t server[16],const uint8_t client[16],
                                         const uint8_t state[9],uint8_t out[NeuralM2StateMessageSize]) {

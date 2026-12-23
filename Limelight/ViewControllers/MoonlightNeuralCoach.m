@@ -233,7 +233,7 @@ static NeuralOverlayRect NeuralMathRect(CGRect r) {
 @interface NeuralM2Session : NSObject
 @property(nonatomic,copy) NSString *host;
 @property(nonatomic,copy) NSData *key;
-@property(nonatomic) uint8_t triggerKey;
+@property(nonatomic,copy) NSArray<NSNumber *> *triggerKeys;
 @property(nonatomic,copy) void (^stateChanged)(BOOL connected,BOOL pressed,double eventTime);
 @property(atomic) BOOL cancelled;
 @property(atomic,copy) NSString *submittedPIN;
@@ -407,15 +407,24 @@ static void NeuralM2PairTag(NSData *key,const char *label,uint8_t out[32]) {
             BOOL verified=NO, previous=NO;
             if (fd>=0) {
                 NSData *key=self.key;
-                uint8_t server[NeuralM2NonceSize], reply[NeuralM2KeyClientPacketSize], auth[NeuralM2KeyAuthMessageSize];
-                BOOL custom=self.triggerKey!=2;
-                uint8_t mode=custom?'K':'S';
-                BOOL ok=NeuralM2Transfer(fd,&mode,1,YES,.5,self) && NeuralM2Transfer(fd,server,sizeof(server),NO,1.5,self);
+                uint8_t server[NeuralM2NonceSize], reply[NeuralM2ListClientPacketSize], auth[NeuralM2ListAuthMessageSize];
+                uint8_t keys[NeuralM2MaxTriggerKeys]={0};
+                NSUInteger count=self.triggerKeys.count;
+                for (NSUInteger i=0;i<MIN(count,(NSUInteger)NeuralM2MaxTriggerKeys);i++)
+                    keys[i]=self.triggerKeys[i].unsignedCharValue;
+                uint8_t mode=count>1?'L':(keys[0]==2?'S':'K');
+                BOOL ok=count>0 && count<=NeuralM2MaxTriggerKeys && NeuralM2ValidTriggerList(keys) &&
+                    NeuralM2Transfer(fd,&mode,1,YES,.5,self) && NeuralM2Transfer(fd,server,sizeof(server),NO,1.5,self);
                 if (ok) {
                     arc4random_buf(reply,NeuralM2NonceSize);
-                    if (custom) {
-                        reply[NeuralM2NonceSize]=self.triggerKey;
-                        NeuralM2KeyAuthMessage(server,reply,self.triggerKey,auth);
+                    if (mode=='L') {
+                        memcpy(reply+NeuralM2NonceSize,keys,NeuralM2MaxTriggerKeys);
+                        NeuralM2ListAuthMessage(server,reply,keys,auth);
+                        CCHmac(kCCHmacAlgSHA256,key.bytes,key.length,auth,NeuralM2ListAuthMessageSize,reply+NeuralM2NonceSize+NeuralM2MaxTriggerKeys);
+                        ok=NeuralM2Transfer(fd,reply,NeuralM2ListClientPacketSize,YES,.5,self);
+                    } else if (mode=='K') {
+                        reply[NeuralM2NonceSize]=keys[0];
+                        NeuralM2KeyAuthMessage(server,reply,keys[0],auth);
                         CCHmac(kCCHmacAlgSHA256,key.bytes,key.length,auth,NeuralM2KeyAuthMessageSize,reply+NeuralM2NonceSize+1);
                         ok=NeuralM2Transfer(fd,reply,NeuralM2KeyClientPacketSize,YES,.5,self);
                     } else {
@@ -461,6 +470,19 @@ static void NeuralM2PairTag(NSData *key,const char *label,uint8_t out[32]) {
 - (void)trackingReleased;
 - (BOOL)beginTrackingWithM2:(BOOL)m2;
 @end
+
+static NSArray<NSNumber *> *NeuralValidatedPCKeys(id keys) {
+    if (![keys isKindOfClass:NSArray.class] || [keys count]>NeuralM2MaxTriggerKeys) return nil;
+    NSMutableSet<NSNumber *> *unique=[NSMutableSet set];
+    for (id value in keys) {
+        if (![value isKindOfClass:NSNumber.class]) return nil;
+        double number=[value doubleValue];
+        if (number<1 || number>255 || floor(number)!=number || !NeuralM2ValidTriggerKey((unsigned)number)) return nil;
+        [unique addObject:@((unsigned)number)];
+    }
+    if (unique.count!=[keys count]) return nil;
+    return [[unique allObjects] sortedArrayUsingSelector:@selector(compare:)];
+}
 
 @implementation MoonlightNeuralCoach {
     dispatch_queue_t _analysisQueue;
@@ -628,9 +650,13 @@ static void NeuralM2PairTag(NSData *key,const char *label,uint8_t out[32]) {
 }
 - (BOOL)isM2BridgeConfigured { return _m2Host!=nil && _m2Key.length==NeuralM2PairKeySize; }
 - (NSString *)m2BridgeHost { return _m2Host; }
-- (NSUInteger)pcFollowKey {
-    NSInteger stored=[NSUserDefaults.standardUserDefaults integerForKey:@"NeuralPCFollowKey"];
-    return stored>=0 && stored<=255 && NeuralM2ValidTriggerKey((unsigned)stored)?(NSUInteger)stored:2;
++ (NSUInteger)pcFollowKeyLimit { return NeuralM2MaxTriggerKeys; }
+- (NSArray<NSNumber *> *)pcFollowKeys {
+    NSUserDefaults *defaults=NSUserDefaults.standardUserDefaults;
+    id saved=[defaults objectForKey:@"NeuralPCFollowKeys"];
+    if (saved) return NeuralValidatedPCKeys(saved) ?: @[];
+    NSInteger old=[defaults integerForKey:@"NeuralPCFollowKey"];
+    return old>=1 && old<=255 && NeuralM2ValidTriggerKey((unsigned)old)?@[@(old)]:@[@2];
 }
 + (NSString *)pcFollowLabelForKey:(NSUInteger)key {
     switch (key) {
@@ -650,13 +676,21 @@ static void NeuralM2PairTag(NSData *key,const char *label,uint8_t out[32]) {
     }
     return @"M2 · clic droit";
 }
-- (NSString *)pcFollowKeyLabel { return [MoonlightNeuralCoach pcFollowLabelForKey:[self pcFollowKey]]; }
-- (void)setPCFollowKey:(NSUInteger)key {
-    NSAssert(NSThread.isMainThread,@"Shortcut must be configured on main thread");
-    if (key>255 || !NeuralM2ValidTriggerKey((unsigned)key) || key==[self pcFollowKey]) return;
+- (NSString *)pcFollowKeyLabel {
+    NSMutableArray<NSString *> *labels=[NSMutableArray array];
+    for (NSNumber *key in [self pcFollowKeys])
+        [labels addObject:[MoonlightNeuralCoach pcFollowLabelForKey:key.unsignedIntegerValue]];
+    return labels.count?[labels componentsJoinedByString:@" / "]:@"Aucune · tactile uniquement";
+}
+- (BOOL)setPCFollowKeys:(NSArray<NSNumber *> *)keys {
+    NSAssert(NSThread.isMainThread,@"Shortcuts must be configured on main thread");
+    NSArray<NSNumber *> *valid=NeuralValidatedPCKeys(keys);
+    if (!valid) return NO;
+    if ([valid isEqualToArray:[self pcFollowKeys]]) return YES;
     [self stopM2Bridge];
-    [NSUserDefaults.standardUserDefaults setInteger:(NSInteger)key forKey:@"NeuralPCFollowKey"];
+    [NSUserDefaults.standardUserDefaults setObject:valid forKey:@"NeuralPCFollowKeys"];
     [self updateM2Bridge];
+    return YES;
 }
 - (void)stopM2Bridge {
     _m2Session.cancelled=YES;
@@ -667,7 +701,7 @@ static void NeuralM2PairTag(NSData *key,const char *label,uint8_t out[32]) {
 }
 - (void)updateM2Bridge {
     NSAssert(NSThread.isMainThread,@"Bridge lifecycle must run on main thread");
-    BOOL allowed=[self isM2BridgeConfigured] && _trackingEnabled &&
+    BOOL allowed=[self isM2BridgeConfigured] && [self pcFollowKeys].count>0 && _trackingEnabled &&
         _wanted && _state==NeuralRunning && UIApplication.sharedApplication.applicationState==UIApplicationStateActive;
     @synchronized (self) { allowed=allowed && _accepting && !_paused; }
     if (!allowed) { [self stopM2Bridge]; return; }
@@ -675,7 +709,7 @@ static void NeuralM2PairTag(NSData *key,const char *label,uint8_t out[32]) {
     NeuralM2Session *session=[NeuralM2Session new];
     session.host=_m2Host;
     session.key=_m2Key;
-    session.triggerKey=(uint8_t)[self pcFollowKey];
+    session.triggerKeys=[self pcFollowKeys];
     _m2Session=session;
     __weak MoonlightNeuralCoach *weakSelf=self;
     __weak NeuralM2Session *weakSession=session;
@@ -844,7 +878,7 @@ static void NeuralM2PairTag(NSData *key,const char *label,uint8_t out[32]) {
     if (_trackingHeld && !_trackingLost) {
         status=[status stringByAppendingString:confirmed?@" • suivi":@" • attente"];
     }
-    if (_trackingEnabled && [self isM2BridgeConfigured])
+    if (_trackingEnabled && [self isM2BridgeConfigured] && [self pcFollowKeys].count>0)
         status=[status stringByAppendingString:_m2Connected?@" • raccourci PC":@" • liaison PC"];
     BOOL redraw = _detectionOverlay.hidden || _detectionOverlay.observations != observations ||
                   _detectionOverlay.trackedObject!=confirmed || _detectionOverlay.waitingObject!=waiting ||
@@ -1455,7 +1489,7 @@ static void NeuralM2PairTag(NSData *key,const char *label,uint8_t out[32]) {
             [report appendFormat:@"\nZone : %.0f × %.0f %% du cadre (rectangle bleu).",
                 _detectorROI.size.width*100,_detectorROI.size.height*100];
             [report appendString:_trackingEnabled?(_trackingRelative?@"\nTest caméra relative : seulement pendant le maintien de Suivre.":@"\nTest curseur absolu : seulement pendant le maintien de Suivre."):@"\nMode détection : aucune commande automatique."];
-            if ([self isM2BridgeConfigured]) [report appendFormat:@"\nRaccourci PC : %@ · %@ (%@).", [self pcFollowKeyLabel],_m2Host,_m2Connected?@"connecté":@"en attente"];
+            if ([self isM2BridgeConfigured]) [report appendFormat:@"\nRaccourci PC : %@ · %@ (%@).", [self pcFollowKeyLabel],_m2Host,[self pcFollowKeys].count==0?@"désactivé":(_m2Connected?@"connecté":@"en attente")];
         } else [report appendString:@"\nIA locale pré-entraînée (similarité visuelle). Aucun score de visée ni commande automatique."];
         return report;
     }

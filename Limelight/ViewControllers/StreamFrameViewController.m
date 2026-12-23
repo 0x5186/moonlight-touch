@@ -281,6 +281,76 @@ typedef NS_ENUM(NSInteger, TouchMenuPage) {
     TouchMenuHome, TouchMenuAim, TouchMenuMovement, TouchMenuPatterns, TouchMenuMouse, TouchMenuButtons, TouchMenuProfiles, TouchMenuProfile, TouchMenuNeural
 };
 
+// A separate checklist keeps edits local until Enregistrer is tapped.
+@interface TouchNeuralPCKeysController : UITableViewController
+@property(nonatomic,strong) MoonlightNeuralCoach *neuralCoach;
+@property(nonatomic,strong) NSMutableSet<NSNumber *> *selectedKeys;
+@property(nonatomic,copy) NSArray<NSArray<NSNumber *> *> *groups;
+@end
+
+@implementation TouchNeuralPCKeysController
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.title=@"Touches Suivre";
+    self.groups=@[
+        @[@1,@2,@4,@5,@6],
+        @[@0x70,@0x71,@0x72,@0x73,@0x74,@0x75,@0x76,@0x77,@0x78,@0x79,@0x7a,@0x7b],
+        @[@0xa0,@0xa1,@0xa2,@0xa3,@0xa4,@0xa5]];
+    self.selectedKeys=[NSMutableSet setWithArray:[self.neuralCoach pcFollowKeys] ?: @[]];
+    self.navigationItem.rightBarButtonItem=[[UIBarButtonItem alloc] initWithTitle:@"Enregistrer" style:UIBarButtonItemStyleDone target:self action:@selector(savePCKeys)];
+    self.tableView.backgroundColor=[UIColor colorWithWhite:.075 alpha:1];
+    self.tableView.separatorColor=[UIColor colorWithWhite:.23 alpha:1];
+    [self refreshSelection];
+}
+- (void)refreshSelection {
+    NSUInteger limit=[MoonlightNeuralCoach pcFollowKeyLimit];
+    self.navigationItem.prompt=[NSString stringWithFormat:@"%lu/%lu sélectionnées%@",(unsigned long)self.selectedKeys.count,(unsigned long)limit,self.selectedKeys.count==limit?@" · limite atteinte":@""];
+    [self.tableView reloadData];
+}
+- (void)savePCKeys {
+    if ([self.neuralCoach setPCFollowKeys:self.selectedKeys.allObjects])
+        [self.navigationController popViewControllerAnimated:YES];
+}
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return self.groups.count; }
+- (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section { return self.groups[section].count; }
+- (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
+    return @[@"Souris",@"Touches de fonction",@"Modificateurs"][section];
+}
+- (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
+    return section==0?@"Maintenir une touche cochée suffit. Relâche toutes les touches cochées pour arrêter. Aucune sélection = suivi tactile uniquement.":nil;
+}
+- (void)tableView:(UITableView *)tableView willDisplayHeaderView:(UIView *)view forSection:(NSInteger)section {
+    if ([view isKindOfClass:UITableViewHeaderFooterView.class])
+        ((UITableViewHeaderFooterView *)view).textLabel.textColor=[UIColor colorWithWhite:.75 alpha:1];
+}
+- (void)tableView:(UITableView *)tableView willDisplayFooterView:(UIView *)view forSection:(NSInteger)section {
+    if ([view isKindOfClass:UITableViewHeaderFooterView.class])
+        ((UITableViewHeaderFooterView *)view).textLabel.textColor=[UIColor colorWithWhite:.75 alpha:1];
+}
+- (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
+    UITableViewCell *cell=[tableView dequeueReusableCellWithIdentifier:@"PCFollowKey"];
+    if (!cell) cell=[[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:@"PCFollowKey"];
+    NSNumber *key=self.groups[indexPath.section][indexPath.row];
+    BOOL chosen=[self.selectedKeys containsObject:key];
+    BOOL enabled=chosen || self.selectedKeys.count<[MoonlightNeuralCoach pcFollowKeyLimit];
+    cell.backgroundColor=[UIColor colorWithWhite:.12 alpha:1];
+    cell.textLabel.text=[MoonlightNeuralCoach pcFollowLabelForKey:key.unsignedIntegerValue];
+    cell.textLabel.textColor=enabled?UIColor.whiteColor:[UIColor colorWithWhite:.5 alpha:1];
+    cell.tintColor=[UIColor colorWithRed:.35 green:.74 blue:1 alpha:1];
+    cell.accessoryType=chosen?UITableViewCellAccessoryCheckmark:UITableViewCellAccessoryNone;
+    cell.selectionStyle=enabled?UITableViewCellSelectionStyleDefault:UITableViewCellSelectionStyleNone;
+    cell.accessibilityTraits=UIAccessibilityTraitButton|(chosen?UIAccessibilityTraitSelected:0)|(enabled?0:UIAccessibilityTraitNotEnabled);
+    return cell;
+}
+- (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
+    [tableView deselectRowAtIndexPath:indexPath animated:YES];
+    NSNumber *key=self.groups[indexPath.section][indexPath.row];
+    if ([self.selectedKeys containsObject:key]) [self.selectedKeys removeObject:key];
+    else if (self.selectedKeys.count<[MoonlightNeuralCoach pcFollowKeyLimit]) [self.selectedKeys addObject:key];
+    [self refreshSelection];
+}
+@end
+
 // A normal scrollable settings screen, not an alert. Every control updates
 // the existing setting in place. Navigation and dismissal are explicit.
 @interface TouchStreamSettingsController : UITableViewController
@@ -334,7 +404,7 @@ typedef NS_ENUM(NSInteger, TouchMenuPage) {
     if (self.page==TouchMenuNeural) {
         BOOL preview=[self.neuralCoach isPreviewEnabled];
         return @[
-            [self group:@"Détection Core ML · V0.13" rows:@[
+            [self group:@"Détection Core ML · V0.14" rows:@[
                 [self item:@"neuralDetect30" title:@"Activer la détection · 30 i/s" detail:@"Utilise le modèle importé dans Neural Studio. Rectangles et mesures en direct, sans envoyer de commandes au PC." kind:@"link"],
                 [self item:@"neuralDetect15" title:@"Activer la détection · 15 i/s" detail:@"Mode de test à charge réduite. Cadence réelle variable." kind:@"link"],
                 [self item:@"neuralDetect60" title:@"Détection expérimentale · 60 i/s" detail:@"Affichage des objets uniquement. Mesure la cadence maximale sans changer les contrôles." kind:@"link"]]],
@@ -354,13 +424,13 @@ typedef NS_ENUM(NSInteger, TouchMenuPage) {
                 [self slider:@"NeuralRelativeSmoothing" title:@"Lissage" detail:@"Plus élevé = mouvement plus progressif, mais plus lent à réagir." min:0 max:90 step:5 fallback:50 unit:@" %"]]],
             [self group:@"Raccourci de suivi PC · réseau local" rows:@[
                 [self item:@"neuralM2Pair" title:@"Associer le PC" detail:[self.neuralCoach isM2BridgeConfigured]?[NSString stringWithFormat:@"Hôte %@ configuré pour cette session. Le compagnon se connecte uniquement en mode suivi.",[self.neuralCoach m2BridgeHost]]:@"Lance le compagnon Windows, saisis son IP puis le PIN à quatre chiffres et valide sur le PC. La touche Windows reste normale." kind:@"link"],
-                [self item:@"neuralPCKey" title:@"Touche Suivre" detail:[NSString stringWithFormat:@"%@ · maintenir pour suivre, relâcher pour arrêter. Nécessite le compagnon V0.13 pour une autre touche que M2.",[self.neuralCoach pcFollowKeyLabel]] kind:@"link"],
+                [self item:@"neuralPCKey" title:@"Touches Suivre" detail:[NSString stringWithFormat:@"%@ · jusqu’à %lu touches, une seule suffit. Compagnon V0.14 requis pour plusieurs touches.",[self.neuralCoach pcFollowKeyLabel],(unsigned long)[MoonlightNeuralCoach pcFollowKeyLimit]] kind:@"link"],
                 [self item:@"neuralM2Clear" title:@"Déconnecter le PC" detail:@"Désactive la liaison et oublie la clé de cette session." kind:@"link"]]],
             [self group:@"Analyse locale" rows:@[
                 [self item:@"neural30" title:@"Démarrer / passer à 30 i/s" detail:@"Mode recommandé. Capture de l’écran de Moonlight après autorisation iOS." kind:@"link"],
                 [self item:@"neural60" title:@"Démarrer / passer à 60 i/s" detail:@"Mode performance expérimental. Cadence réelle variable." kind:@"link"],
                 [self item:@"neuralStop" title:@"Arrêter l’analyse et la détection" detail:@"Libère la capture. Aucun enregistrement ni envoi de vidéo." kind:@"danger"]]],
-            [self group:@"Diagnostic" rows:@[[self item:@"neuralReport" title:@"Mesures de la session · V0.13" detail:[self.neuralCoach report] kind:@"info"]]],
+            [self group:@"Diagnostic" rows:@[[self item:@"neuralReport" title:@"Mesures de la session · V0.14" detail:[self.neuralCoach report] kind:@"info"]]],
             [self group:@"Aperçu local" rows:@[
                 [self item:@"neuralPreviewToggle" title:preview?@"Désactiver l’aperçu":@"Activer l’aperçu" detail:@"Une miniature en niveaux de gris en mémoire, sans sauvegarde. Désactivée par défaut." kind:@"link"],
                 [self item:@"neuralPreviewImage" title:@"Dernière image analysée" detail:preview?@"Après activation, reprends le jeu quelques secondes puis reviens ici. L’image est figée pendant le menu.":@"Active l’aperçu pour vérifier le contenu effectivement capturé." kind:@"info"]]]
@@ -717,44 +787,10 @@ typedef NS_ENUM(NSInteger, TouchMenuPage) {
     // Refresh dependent ADS defaults only after the gesture has finished.
     if (self.page==TouchMenuAim) [self reloadPage];
 }
-- (void)chooseNeuralPCKeyFrom:(NSArray<NSNumber *> *)keys title:(NSString *)title {
-    UIAlertController *dialog=[UIAlertController alertControllerWithTitle:title
-        message:@"La touche choisie reste active normalement sur Windows. Le suivi s'arrête dès le relâchement."
-        preferredStyle:UIAlertControllerStyleAlert];
-    __weak TouchStreamSettingsController *weakSelf=self;
-    for (NSNumber *number in keys) {
-        NSUInteger key=number.unsignedIntegerValue;
-        NSString *label=[MoonlightNeuralCoach pcFollowLabelForKey:key];
-        if (key==[self.neuralCoach pcFollowKey]) label=[label stringByAppendingString:@" ✓"];
-        [dialog addAction:[UIAlertAction actionWithTitle:label style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
-            [weakSelf.neuralCoach setPCFollowKey:key];
-            [weakSelf reloadPage];
-        }]];
-    }
-    [dialog addAction:[UIAlertAction actionWithTitle:@"Annuler" style:UIAlertActionStyleCancel handler:nil]];
-    [self presentViewController:dialog animated:YES completion:nil];
-}
 - (void)chooseNeuralPCKey {
-    UIAlertController *dialog=[UIAlertController alertControllerWithTitle:@"Touche Suivre"
-        message:@"Sélectionne un bouton physique du PC. Seul son état est transmis pendant le suivi."
-        preferredStyle:UIAlertControllerStyleAlert];
-    __weak TouchStreamSettingsController *weakSelf=self;
-    NSArray *groups=@[
-        @[@"Souris",@[@1,@2,@4,@5,@6]],
-        @[@"Touches F1 à F6",@[@0x70,@0x71,@0x72,@0x73,@0x74,@0x75]],
-        @[@"Touches F7 à F12",@[@0x76,@0x77,@0x78,@0x79,@0x7a,@0x7b]],
-        @[@"Maj, Ctrl, Alt",@[@0xa0,@0xa1,@0xa2,@0xa3,@0xa4,@0xa5]]];
-    for (NSArray *group in groups) {
-        [dialog addAction:[UIAlertAction actionWithTitle:group[0] style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(.35*NSEC_PER_SEC)),dispatch_get_main_queue(), ^{
-                TouchStreamSettingsController *controller=weakSelf;
-                if (controller.view.window && !controller.presentedViewController)
-                    [controller chooseNeuralPCKeyFrom:group[1] title:group[0]];
-            });
-        }]];
-    }
-    [dialog addAction:[UIAlertAction actionWithTitle:@"Annuler" style:UIAlertActionStyleCancel handler:nil]];
-    [self presentViewController:dialog animated:YES completion:nil];
+    TouchNeuralPCKeysController *next=[[TouchNeuralPCKeysController alloc] initWithStyle:UITableViewStyleGrouped];
+    next.neuralCoach=self.neuralCoach;
+    [self.navigationController pushViewController:next animated:YES];
 }
 - (void)configureNeuralM2Bridge {
     UIAlertController *dialog=[UIAlertController alertControllerWithTitle:@"Associer le PC"

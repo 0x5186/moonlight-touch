@@ -32,6 +32,44 @@ int main(void) {
     assert(!memcmp(keyauth,keyauth2,36) && keyauth2[36]==6);
     assert(!NeuralM2TagEqual(keyauth,keyauth2,sizeof(keyauth)));
     assert(NeuralM2KeyClientPacketSize==49);
+    const uint8_t list[NeuralM2MaxTriggerKeys]={2,5,0xa0};
+    const uint8_t full[NeuralM2MaxTriggerKeys]={1,2,4,5,6,0x70};
+    const uint8_t empty[NeuralM2MaxTriggerKeys]={0};
+    const uint8_t duplicate[NeuralM2MaxTriggerKeys]={2,2};
+    const uint8_t unordered[NeuralM2MaxTriggerKeys]={5,2};
+    const uint8_t gap[NeuralM2MaxTriggerKeys]={2,0,5};
+    const uint8_t text[NeuralM2MaxTriggerKeys]={2,0x41};
+    assert(NeuralM2ValidTriggerList(list));
+    assert(NeuralM2ValidTriggerList(full));
+    assert(!NeuralM2ValidTriggerList(empty));
+    assert(!NeuralM2ValidTriggerList(duplicate));
+    assert(!NeuralM2ValidTriggerList(unordered));
+    assert(!NeuralM2ValidTriggerList(gap));
+    assert(!NeuralM2ValidTriggerList(text));
+    assert(!NeuralM2ValidTriggerList(NULL));
+    uint8_t listAuth[NeuralM2ListAuthMessageSize];
+    NeuralM2ListAuthMessage(server,client,list,listAuth);
+    assert(!memcmp(listAuth,"M2L1",4) && listAuth[4]==1 && listAuth[20]==2);
+    assert(!memcmp(listAuth+36,list,sizeof(list)));
+    assert(NeuralM2ListClientPacketSize==16+6+32);
+    // Aggregate state: either key starts the hold; releasing one while another
+    // remains pressed cannot end it. Reconnection while held is not armed.
+    NeuralM2Trigger multi={0};
+    bool a=false,b=false;
+    assert(NeuralM2TriggerUpdate(&multi,true,a||b)==NeuralM2NoChange);
+    a=true;
+    assert(NeuralM2TriggerUpdate(&multi,true,a||b)==NeuralM2Begin);
+    b=true;
+    assert(NeuralM2TriggerUpdate(&multi,true,a||b)==NeuralM2NoChange);
+    a=false;
+    assert(NeuralM2TriggerUpdate(&multi,true,a||b)==NeuralM2NoChange);
+    b=false;
+    assert(NeuralM2TriggerUpdate(&multi,true,a||b)==NeuralM2End);
+    b=true;
+    assert(NeuralM2TriggerUpdate(&multi,true,a||b)==NeuralM2Begin);
+    assert(NeuralM2TriggerUpdate(&multi,false,false)==NeuralM2End);
+    assert(NeuralM2TriggerUpdate(&multi,true,a||b)==NeuralM2NoChange);
+
     uint8_t packet[9]={0,0,0,0,0,0,0,1,1}, tagged[NeuralM2StateMessageSize];
     NeuralM2StateMessage(server,client,packet,tagged);
     assert(!memcmp(tagged,"M2S1",4) && !memcmp(tagged+36,packet,9));
