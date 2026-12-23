@@ -17,6 +17,9 @@ int main(void) {
     assert(!NeuralOverlayProject((NeuralOverlayRect){NAN, 0, .1, .1}, 800, 450, &r));
     assert(!NeuralOverlayProject((NeuralOverlayRect){0, 0, 0, .1}, 800, 450, &r));
     assert(!NeuralOverlayProject((NeuralOverlayRect){0, 0, .1, .1}, 800, 450, 0));
+    assert(NeuralOverlayProjectInRect((NeuralOverlayRect){.25,.6,.5,.2},(NeuralOverlayRect){100,20,800,450},&r));
+    assert(near(r.x,300) && near(r.y,110) && near(r.width,400) && near(r.height,90));
+    assert(!NeuralOverlayProjectInRect((NeuralOverlayRect){0,0,1,1},(NeuralOverlayRect){NAN,0,800,450},&r));
     NeuralOverlayRect roi=NeuralROIFromPercent(60,40,50,25), mapped;
     assert(near(roi.x,.2) && near(roi.y,.55) && near(roi.width,.6) && near(roi.height,.4));
     assert(NeuralROIMapRect(roi,(NeuralOverlayRect){.25,.25,.5,.5},&mapped));

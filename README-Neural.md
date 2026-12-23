@@ -1,5 +1,19 @@
 # Moonlight Neural — prototype 0.9 (iOS)
 
+## New in 0.11: local direct-video beta and detection diagnostics
+
+In Moonlight Neural → **Source vidéo · bêta**, toggle the experimental direct decoder, then disconnect and reconnect the stream. This option is off by default. It uses VideoToolbox for H.264 and HEVC 8-bit SDR only; HDR/Main10, AV1 and 4:4:4 keep the ordinary renderer. It decodes once into a local NV12 pixel buffer, presents the same decoded image and passes it to Vision without ReplayKit or copying the screen. The asynchronous decoder keeps only the newest pending output, drops stale analysis samples and reverts to the ordinary compressed renderer on decode, presentation or timeout failure. If direct analysis is active when it fails, analysis stops and the user may restart it on ReplayKit. Never assume that all codec/display combinations have been verified.
+
+Start with **Détection · 30 i/s** (read-only), then try **Détection expérimentale · 60 i/s** with a 60 FPS stream. Compare the diagnostics against ReplayKit with the same model, ROI, stream resolution and scene. The follow modes preserve their existing 30 fps target and release/loss conditions. The direct overlay maps into the video rectangle rather than the phone's entire screen, and rejects zoomed or incompatible geometry. The preview is optional; the detector no longer locks every frame for the luminance grid when the preview is off. Diagnostic reports now show source, model input, capture cadence, inference time, time from local frame intake to inference completion, and dropped stale frames.
+
+The region of interest and model input dimensions are different. To compare 320 with 416, re-export the same trusted local checkpoint, without training:
+
+```bash
+bash training/train_wsl.sh --export-only "/path/to/best.pt" --imgsz 320 --output ./Neural-results-320
+```
+
+Save the original 416 package first. Import the newly exported 320 package in Neural Studio; verify the reported input resolution. A smaller input can lose small-object detail, so compare on the same recorded test scene. The performance improvement and direct decoder compatibility must be measured on-device, not inferred from pixel counts alone.
+
 ## New in 0.10: faster relative mode and four-digit local pairing
 
 The relative mode now has a configurable maximum of 1–80 motion counts per axis per freshly confirmed frame (new default: 16) and an independent 100–400% response setting (default: 200%). Existing preferences are preserved. Start with 16–20 counts, increase step by step, and release if the cursor overcorrects. Motion remains bounded and stops on release, stale detection, or disconnect. This does not change Core ML inference cadence or the observed lock rules.

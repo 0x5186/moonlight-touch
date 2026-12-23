@@ -1,5 +1,6 @@
 #import <Foundation/Foundation.h>
 #import <CoreGraphics/CoreGraphics.h>
+#import <CoreVideo/CoreVideo.h>
 
 @class UIImage, UIView;
 
@@ -12,6 +13,9 @@ NS_ASSUME_NONNULL_BEGIN
 // The default live mode is read-only. Tracking is a separate opt-in mode.
 - (BOOL)startDetectionWithTargetFPS:(NSUInteger)fps;
 - (void)attachDetectionOverlayToView:(UIView *)view;
+// The decoder supplies borrowed NV12 frames from the local video path.
+- (void)setDecodedVideoAvailable:(BOOL)available reason:(NSString *)reason;
+- (void)acceptDecodedVideoFrame:(CVPixelBufferRef)buffer videoRect:(CGRect)videoRect sourceTime:(double)sourceTime;
 // The callback receives a point in the attached view's coordinate system.
 // Return NO if the stream or selected input destination is unavailable.
 // firstFrame resets the relative filter at the beginning of each new hold.

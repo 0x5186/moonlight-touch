@@ -32,6 +32,17 @@ static inline bool NeuralOverlayProject(NeuralOverlayRect normalized, double vie
     return true;
 }
 
+// Project a Vision box onto the actual video content, which can be
+// letterboxed inside the full-screen display.
+static inline bool NeuralOverlayProjectInRect(NeuralOverlayRect normalized, NeuralOverlayRect content,
+                                              NeuralOverlayRect *projected) {
+    if (!isfinite(content.x) || !isfinite(content.y) ||
+        !NeuralOverlayProject(normalized,content.width,content.height,projected)) return false;
+    projected->x+=content.x;
+    projected->y+=content.y;
+    return true;
+}
+
 // Menu settings are percentages in UIKit's top-left coordinate system.
 // Return a normalized Vision/Core Image rectangle entirely inside the frame.
 static inline double NeuralClamp(double value, double lower, double upper) {

@@ -333,9 +333,12 @@ typedef NS_ENUM(NSInteger, TouchMenuPage) {
     if (self.page==TouchMenuNeural) {
         BOOL preview=[self.neuralCoach isPreviewEnabled];
         return @[
-            [self group:@"Détection Core ML · V0.10" rows:@[
+            [self group:@"Détection Core ML · V0.11" rows:@[
                 [self item:@"neuralDetect30" title:@"Activer la détection · 30 i/s" detail:@"Utilise le modèle importé dans Neural Studio. Rectangles et mesures en direct, sans envoyer de commandes au PC." kind:@"link"],
-                [self item:@"neuralDetect15" title:@"Activer la détection · 15 i/s" detail:@"Mode de test à charge réduite. Cadence réelle variable." kind:@"link"]]],
+                [self item:@"neuralDetect15" title:@"Activer la détection · 15 i/s" detail:@"Mode de test à charge réduite. Cadence réelle variable." kind:@"link"],
+                [self item:@"neuralDetect60" title:@"Détection expérimentale · 60 i/s" detail:@"Affichage des objets uniquement. Mesure la cadence maximale sans changer les contrôles." kind:@"link"]]],
+            [self group:@"Source vidéo · bêta" rows:@[
+                [self item:@"neuralDirectToggle" title:[NSUserDefaults.standardUserDefaults boolForKey:@"NeuralDirectDecoder"]?@"Décodeur direct : activé au prochain stream":@"Décodeur direct : désactivé" detail:@"VideoToolbox local (H.264 / HEVC SDR). Déconnecte puis reconnecte le stream pour appliquer. ReplayKit reste disponible." kind:@"link"]]],
             [self group:@"Zone de détection" rows:@[
                 [self slider:@"NeuralROIWidth" title:@"Largeur" detail:@"100 % = toute la largeur de l’image." min:10 max:100 step:5 fallback:60 unit:@" %"],
                 [self slider:@"NeuralROIHeight" title:@"Hauteur" detail:@"100 % = toute la hauteur de l’image." min:10 max:100 step:5 fallback:60 unit:@" %"],
@@ -355,7 +358,7 @@ typedef NS_ENUM(NSInteger, TouchMenuPage) {
                 [self item:@"neural30" title:@"Démarrer / passer à 30 i/s" detail:@"Mode recommandé. Capture de l’écran de Moonlight après autorisation iOS." kind:@"link"],
                 [self item:@"neural60" title:@"Démarrer / passer à 60 i/s" detail:@"Mode performance expérimental. Cadence réelle variable." kind:@"link"],
                 [self item:@"neuralStop" title:@"Arrêter l’analyse et la détection" detail:@"Libère la capture. Aucun enregistrement ni envoi de vidéo." kind:@"danger"]]],
-            [self group:@"Diagnostic" rows:@[[self item:@"neuralReport" title:@"Mesures de la session · V0.10" detail:[self.neuralCoach report] kind:@"info"]]],
+            [self group:@"Diagnostic" rows:@[[self item:@"neuralReport" title:@"Mesures de la session · V0.11" detail:[self.neuralCoach report] kind:@"info"]]],
             [self group:@"Aperçu local" rows:@[
                 [self item:@"neuralPreviewToggle" title:preview?@"Désactiver l’aperçu":@"Activer l’aperçu" detail:@"Une miniature en niveaux de gris en mémoire, sans sauvegarde. Désactivée par défaut." kind:@"link"],
                 [self item:@"neuralPreviewImage" title:@"Dernière image analysée" detail:preview?@"Après activation, reprends le jeu quelques secondes puis reviens ici. L’image est figée pendant le menu.":@"Active l’aperçu pour vérifier le contenu effectivement capturé." kind:@"info"]]]
@@ -803,11 +806,16 @@ typedef NS_ENUM(NSInteger, TouchMenuPage) {
         [self.neuralCoach clearM2Bridge];
         [self reloadPage];
     }
+    else if ([key isEqualToString:@"neuralDirectToggle"]) {
+        NSUserDefaults *defaults=NSUserDefaults.standardUserDefaults;
+        [defaults setBool:![defaults boolForKey:@"NeuralDirectDecoder"] forKey:@"NeuralDirectDecoder"];
+        [self reloadPage];
+    }
     else if ([key isEqualToString:@"neuralPreviewToggle"]) {
         [self.neuralCoach setPreviewEnabled:![self.neuralCoach isPreviewEnabled]];
         [self reloadPage];
     }
-    else if ([key isEqualToString:@"neural30"] || [key isEqualToString:@"neural60"] || [key isEqualToString:@"neuralStop"] || [key isEqualToString:@"neuralDetect30"] || [key isEqualToString:@"neuralDetect15"] || [key isEqualToString:@"neuralTrack30"] || [key isEqualToString:@"neuralRelative30"]) { if (self.finish) self.finish(key); }
+    else if ([key isEqualToString:@"neural30"] || [key isEqualToString:@"neural60"] || [key isEqualToString:@"neuralStop"] || [key isEqualToString:@"neuralDetect30"] || [key isEqualToString:@"neuralDetect15"] || [key isEqualToString:@"neuralDetect60"] || [key isEqualToString:@"neuralTrack30"] || [key isEqualToString:@"neuralRelative30"]) { if (self.finish) self.finish(key); }
     else if ([key hasPrefix:@"profile:"]) [self openProfile:[key substringFromIndex:8]];
     else if ([key isEqualToString:@"newProfile"]) [self editProfileName:nil];
     else if (self.page==TouchMenuProfile) [self performProfileAction:key];
@@ -938,6 +946,20 @@ typedef NS_ENUM(NSInteger, TouchMenuPage) {
     [_streamView setupStreamView:_controllerSupport interactionDelegate:self config:self.streamConfig];
 #if !TARGET_OS_TV
     TouchRestoreProfileController(startupProfile,_controllerSupport,_streamView);
+    __weak StreamFrameViewController *weakDecoderSelf=self;
+    _streamView.neuralVideoStateHandler=^(BOOL available,NSString *reason) {
+        StreamFrameViewController *c=weakDecoderSelf;
+        if (c) [c->_neuralCoach setDecodedVideoAvailable:available reason:reason];
+    };
+    _streamView.neuralVideoFrameHandler=^(CVPixelBufferRef buffer,CGRect rect,double sourceTime) {
+        StreamFrameViewController *c=weakDecoderSelf;
+        if (!c || !c->_streamView.window) return;
+        // A zoomed presentation is not a valid reference for the direct
+        // full-frame video coordinates.
+        CGRect content=(c->_scrollView && fabs(c->_scrollView.zoomScale-1.0)>.001)?CGRectZero:
+            [c->_streamView convertRect:rect toView:c.view];
+        [c->_neuralCoach acceptDecodedVideoFrame:buffer videoRect:content sourceTime:sourceTime];
+    };
 #endif
     
 #if TARGET_OS_TV
@@ -1284,12 +1306,13 @@ typedef NS_ENUM(NSInteger, TouchMenuPage) {
             if ([action isEqualToString:@"hud"]) [strongSelf->_streamView beginHUDEditing];
             else if ([action isEqualToString:@"bindings"]) [strongSelf showMNKBindingsPage:0];
             else if ([action isEqualToString:@"neuralStop"]) [strongSelf stopNeuralCoach];
-            else if ([action isEqualToString:@"neuralDetect30"] || [action isEqualToString:@"neuralDetect15"] || [action isEqualToString:@"neuralTrack30"] || [action isEqualToString:@"neuralRelative30"]) {
+            else if ([action isEqualToString:@"neuralDetect30"] || [action isEqualToString:@"neuralDetect15"] || [action isEqualToString:@"neuralDetect60"] || [action isEqualToString:@"neuralTrack30"] || [action isEqualToString:@"neuralRelative30"]) {
                 [strongSelf->_neuralCoach setTrackingEnabled:NO relative:NO];
                 BOOL relative=[action isEqualToString:@"neuralRelative30"];
                 BOOL tracking=[action isEqualToString:@"neuralTrack30"] || relative;
                 BOOL ready = strongSelf->_neuralStreamReady && UIApplication.sharedApplication.applicationState==UIApplicationStateActive;
-                if (!ready || ![strongSelf->_neuralCoach startDetectionWithTargetFPS:[action isEqualToString:@"neuralDetect15"]?15:30]) {
+                NSUInteger detectorFPS=[action isEqualToString:@"neuralDetect60"]?60:([action isEqualToString:@"neuralDetect15"]?15:30);
+                if (!ready || ![strongSelf->_neuralCoach startDetectionWithTargetFPS:detectorFPS]) {
                     NSString *message = ready ? @"Vérifie qu’un modèle Core ML est importé dans Neural Studio et que la capture n’est pas occupée. Tu peux arrêter l’analyse, puis réessayer." : @"Attends la connexion du stream avant d’activer la détection.";
                     UIAlertController *notice=[UIAlertController alertControllerWithTitle:@"Moonlight Neural" message:message preferredStyle:UIAlertControllerStyleAlert];
                     [notice addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];

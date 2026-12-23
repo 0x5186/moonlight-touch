@@ -8,6 +8,10 @@
 
 #import "VideoDecoderRenderer.h"
 #import "StreamView.h"
+#if !TARGET_OS_TV
+#import <VideoToolbox/VideoToolbox.h>
+#import <QuartzCore/QuartzCore.h>
+#endif
 
 #if !__has_include(<libavcodec/avcodec.h>)
 #error "Missing dependencies. Please run 'python3 setup-deps.py' to fetch prebuilt libraries."
@@ -38,10 +42,170 @@ extern int ff_isom_write_av1c(AVIOContext *pb, const uint8_t *buf, int size,
     
     CADisplayLink* _displayLink;
     BOOL framePacing;
+#if !TARGET_OS_TV
+    // Experimental path, selected once per streaming session. Session and renderer
+    // changes are main-thread only; decoder callbacks share a one-frame mailbox.
+    BOOL neuralDirectRequested, neuralDirectDisabled, neuralDirectPublished;
+    BOOL neuralOutputAccepting, neuralDrainScheduled, neuralOutputError;
+    NSUInteger neuralDecoderGeneration;
+    VTDecompressionSessionRef neuralDecoder;
+    CVPixelBufferRef neuralPendingFrame;
+    CMVideoFormatDescriptionRef neuralRawFormat, neuralCompressedFormat;
+    CMTime neuralPendingPTS, neuralLastPTS;
+    double neuralPendingSourceTime, neuralFirstSubmitTime, neuralLastOutputTime;
+#endif
 }
+
+#if !TARGET_OS_TV
+- (void)resetNeuralDecoder {
+    @synchronized(self) {
+        neuralOutputAccepting=NO;
+        neuralDecoderGeneration++;
+        neuralOutputError=NO;
+        if (neuralPendingFrame) { CVPixelBufferRelease(neuralPendingFrame); neuralPendingFrame=NULL; }
+        neuralLastPTS=kCMTimeInvalid;
+    }
+    if (neuralDecoder) {
+        VTDecompressionSessionInvalidate(neuralDecoder);
+        CFRelease(neuralDecoder);
+        neuralDecoder=NULL;
+    }
+    if (neuralRawFormat) { CFRelease(neuralRawFormat); neuralRawFormat=NULL; }
+    if (neuralCompressedFormat) { CFRelease(neuralCompressedFormat); neuralCompressedFormat=NULL; }
+    neuralFirstSubmitTime=neuralLastOutputTime=0;
+}
+- (void)publishNeuralDirectState:(BOOL)available reason:(NSString *)reason {
+    neuralDirectPublished=available;
+    if (_view.neuralVideoStateHandler) _view.neuralVideoStateHandler(available,reason);
+}
+- (void)disableNeuralDecoder:(NSString *)reason {
+    // Drop any late asynchronous callbacks before returning to the standard
+    // AVSampleBufferDisplayLayer compressed path on the next keyframe.
+    neuralDirectDisabled=YES;
+    [self resetNeuralDecoder];
+    [self publishNeuralDirectState:NO reason:reason];
+}
+- (BOOL)prepareNeuralDecoder {
+    if (neuralDecoder && neuralCompressedFormat==formatDesc) return YES;
+    if (neuralDecoder && VTDecompressionSessionCanAcceptFormatDescription(neuralDecoder,formatDesc)) {
+        if (neuralCompressedFormat) CFRelease(neuralCompressedFormat);
+        neuralCompressedFormat=(CMVideoFormatDescriptionRef)CFRetain(formatDesc);
+        return YES;
+    }
+    [self resetNeuralDecoder];
+    NSDictionary *attributes=@{(__bridge NSString *)kCVPixelBufferPixelFormatTypeKey:@(kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange),
+                               (__bridge NSString *)kCVPixelBufferIOSurfacePropertiesKey:@{}};
+    OSStatus status=VTDecompressionSessionCreate(kCFAllocatorDefault,formatDesc,NULL,
+        (__bridge CFDictionaryRef)attributes,NULL,&neuralDecoder);
+    if (status!=noErr || !neuralDecoder) return NO;
+    neuralCompressedFormat=(CMVideoFormatDescriptionRef)CFRetain(formatDesc);
+    VTSessionSetProperty(neuralDecoder,kVTDecompressionPropertyKey_RealTime,kCFBooleanTrue);
+    @synchronized(self) { neuralOutputAccepting=YES; }
+    return YES;
+}
+- (void)drainNeuralOutput {
+    // Only this method presents raw frames. A busy main thread can accumulate
+    // at most one decoded frame, not an unbounded dispatch queue.
+    CVPixelBufferRef frame=NULL;
+    CMTime pts=kCMTimeInvalid;
+    double sourceTime=0;
+    BOOL failed=NO;
+    @synchronized(self) {
+        neuralDrainScheduled=NO;
+        if (!neuralOutputAccepting) return;
+        failed=neuralOutputError;
+        frame=neuralPendingFrame;
+        neuralPendingFrame=NULL;
+        pts=neuralPendingPTS;
+        sourceTime=neuralPendingSourceTime;
+        if (frame) neuralLastPTS=pts;
+    }
+    if (failed) {
+        if (frame) CVPixelBufferRelease(frame);
+        [self disableNeuralDecoder:@"VideoToolbox : retour au décodeur standard après une erreur."];
+        [self reinitializeDisplayLayer];
+        LiRequestIdrFrame();
+        return;
+    }
+    if (!frame) return;
+    OSStatus status=noErr;
+    if (!neuralRawFormat || !CMVideoFormatDescriptionMatchesImageBuffer(neuralRawFormat,frame)) {
+        if (neuralRawFormat) { CFRelease(neuralRawFormat); neuralRawFormat=NULL; }
+        status=CMVideoFormatDescriptionCreateForImageBuffer(kCFAllocatorDefault,frame,&neuralRawFormat);
+    }
+    CMSampleBufferRef raw=NULL;
+    CMSampleTimingInfo timing={kCMTimeInvalid,pts,kCMTimeInvalid};
+    if (status==noErr && neuralRawFormat) {
+        status=CMSampleBufferCreateReadyWithImageBuffer(kCFAllocatorDefault,frame,neuralRawFormat,&timing,&raw);
+    }
+    if (status==noErr && raw) {
+        // The frame is already decoded and paced by Moonlight's display link.
+        CFArrayRef attachments=CMSampleBufferGetSampleAttachmentsArray(raw,true);
+        if (attachments && CFArrayGetCount(attachments)>0) {
+            CFMutableDictionaryRef sample=(CFMutableDictionaryRef)CFArrayGetValueAtIndex(attachments,0);
+            CFDictionarySetValue(sample,kCMSampleAttachmentKey_DisplayImmediately,kCFBooleanTrue);
+        }
+        [displayLayer enqueueSampleBuffer:raw];
+        neuralLastOutputTime=CACurrentMediaTime();
+        if (displayLayer.hidden) {
+            displayLayer.hidden=NO;
+            [_callbacks videoContentShown];
+        }
+        if (!neuralDirectPublished) [self publishNeuralDirectState:YES reason:@"VideoToolbox direct · SDR"];
+        if (_view.neuralVideoFrameHandler) _view.neuralVideoFrameHandler(frame,displayLayer.frame,sourceTime);
+        CFRelease(raw);
+    } else {
+        if (raw) CFRelease(raw);
+        [self disableNeuralDecoder:@"VideoToolbox : image brute incompatible, retour au décodeur standard."];
+        [self reinitializeDisplayLayer];
+        LiRequestIdrFrame();
+    }
+    CVPixelBufferRelease(frame);
+}
+- (void)queueNeuralFrame:(CVPixelBufferRef)frame status:(OSStatus)status pts:(CMTime)pts
+                  sourceTime:(double)sourceTime generation:(NSUInteger)generation {
+    BOOL schedule=NO;
+    @synchronized(self) {
+        if (!neuralOutputAccepting || generation!=neuralDecoderGeneration) return;
+        if (status!=noErr) neuralOutputError=YES;
+        else if (frame && CMTIME_IS_NUMERIC(pts)) {
+            if ((CMTIME_IS_NUMERIC(neuralLastPTS) && CMTimeCompare(pts,neuralLastPTS)<=0) ||
+                (neuralPendingFrame && CMTimeCompare(pts,neuralPendingPTS)<=0)) return;
+            if (neuralPendingFrame) CVPixelBufferRelease(neuralPendingFrame);
+            neuralPendingFrame=CVPixelBufferRetain(frame);
+            neuralPendingPTS=pts;
+            neuralPendingSourceTime=sourceTime;
+        } else return;
+        if (!neuralDrainScheduled) { neuralDrainScheduled=YES; schedule=YES; }
+    }
+    if (schedule) {
+        __weak VideoDecoderRenderer *weakSelf=self;
+        dispatch_async(dispatch_get_main_queue(), ^{ [weakSelf drainNeuralOutput]; });
+    }
+}
+- (BOOL)submitNeuralSample:(CMSampleBufferRef)sample {
+    if (![self prepareNeuralDecoder]) return NO;
+    NSUInteger generation;
+    @synchronized(self) { generation=neuralDecoderGeneration; }
+    double sourceTime=CACurrentMediaTime();
+    if (!neuralFirstSubmitTime) neuralFirstSubmitTime=sourceTime;
+    __weak VideoDecoderRenderer *weakSelf=self;
+    VTDecodeInfoFlags infoFlags=0;
+    OSStatus status=VTDecompressionSessionDecodeFrameWithOutputHandler(neuralDecoder,sample,
+        kVTDecodeFrame_EnableAsynchronousDecompression,&infoFlags,
+        ^(OSStatus result, VTDecodeInfoFlags flags, CVImageBufferRef image, CMTime pts, CMTime duration) {
+            if (result==noErr && (flags&kVTDecodeInfo_FrameDropped)) return;
+            [weakSelf queueNeuralFrame:image status:result pts:pts sourceTime:sourceTime generation:generation];
+        });
+    return status==noErr;
+}
+#endif
 
 - (void)reinitializeDisplayLayer
 {
+#if !TARGET_OS_TV
+    [self resetNeuralDecoder];
+#endif
     CALayer *oldLayer = displayLayer;
     
     displayLayer = [[AVSampleBufferDisplayLayer alloc] init];
@@ -88,6 +252,10 @@ extern int ff_isom_write_av1c(AVIOContext *pb, const uint8_t *buf, int size,
     _callbacks = callbacks;
     _streamAspectRatio = aspectRatio;
     framePacing = useFramePacing;
+#if !TARGET_OS_TV
+    neuralDirectRequested=[NSUserDefaults.standardUserDefaults boolForKey:@"NeuralDirectDecoder"];
+    neuralLastPTS=kCMTimeInvalid;
+#endif
     
     parameterSetBuffers = [[NSMutableArray alloc] init];
     
@@ -119,6 +287,15 @@ int DrSubmitDecodeUnit(PDECODE_UNIT decodeUnit);
 
 - (void)displayLinkCallback:(CADisplayLink *)sender
 {
+#if !TARGET_OS_TV
+    // A decoder that silently stops producing images is also a failure.
+    double lastOutput=neuralLastOutputTime?:neuralFirstSubmitTime;
+    if (neuralDecoder && lastOutput>0 && CACurrentMediaTime()-lastOutput>1.5) {
+        [self disableNeuralDecoder:@"VideoToolbox sans image : retour au décodeur standard."];
+        [self reinitializeDisplayLayer];
+        LiRequestIdrFrame();
+    }
+#endif
     VIDEO_FRAME_HANDLE handle;
     PDECODE_UNIT du;
     
@@ -146,6 +323,13 @@ int DrSubmitDecodeUnit(PDECODE_UNIT decodeUnit);
 - (void)stop
 {
     [_displayLink invalidate];
+#if !TARGET_OS_TV
+    @synchronized(self) { neuralOutputAccepting=NO; neuralDecoderGeneration++; }
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [self resetNeuralDecoder];
+        if (self->neuralDirectPublished) [self publishNeuralDirectState:NO reason:@"Stream arrêté."];
+    });
+#endif
 }
 
 #define NALU_START_PREFIX_SIZE 3
@@ -524,6 +708,10 @@ int DrSubmitDecodeUnit(PDECODE_UNIT decodeUnit);
         
         // Recreate the display layer. We are already on the main thread,
         // so this is safe to do right here.
+#if !TARGET_OS_TV
+        if (neuralDirectRequested && !neuralDirectDisabled)
+            [self disableNeuralDecoder:@"Erreur d’affichage : retour au décodeur standard."];
+#endif
         [self reinitializeDisplayLayer];
         
         // Request an IDR frame to initialize the new decoder
@@ -597,6 +785,26 @@ int DrSubmitDecodeUnit(PDECODE_UNIT decodeUnit);
         return DR_NEED_IDR;
     }
 
+#if !TARGET_OS_TV
+    if (neuralDirectRequested && !neuralDirectDisabled) {
+        // First beta intentionally excludes HDR/Main10, 4:4:4 and AV1. The
+        // standard compressed renderer remains available for all codecs.
+        if (videoFormat!=VIDEO_FORMAT_H264 && videoFormat!=VIDEO_FORMAT_H265) {
+            [self disableNeuralDecoder:@"Codec non pris en charge par le mode direct SDR : décodeur standard."];
+        } else {
+            BOOL submitted=[self submitNeuralSample:sampleBuffer];
+            CFRelease(dataBlockBuffer);
+            CFRelease(frameBlockBuffer);
+            CFRelease(sampleBuffer);
+            if (!submitted) {
+                [self disableNeuralDecoder:@"VideoToolbox indisponible : retour au décodeur standard."];
+                [self reinitializeDisplayLayer];
+                return DR_NEED_IDR;
+            }
+            return DR_OK;
+        }
+    }
+#endif
     // Enqueue the next frame
     [self->displayLayer enqueueSampleBuffer:sampleBuffer];
     
@@ -684,4 +892,9 @@ int DrSubmitDecodeUnit(PDECODE_UNIT decodeUnit);
     }
 }
 
+#if !TARGET_OS_TV
+- (void)dealloc {
+    [self resetNeuralDecoder];
+}
+#endif
 @end

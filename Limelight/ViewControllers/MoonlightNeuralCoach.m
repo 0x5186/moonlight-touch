@@ -127,20 +127,21 @@ static NeuralOverlayRect NeuralMathRect(CGRect r) {
 
 @interface NeuralDetectionOverlay : UIView
 @property (nonatomic) CGSize imageSize;
+@property (nonatomic) CGRect imageRect;
 @property (nonatomic, copy) NSArray<NeuralDetectedObject *> *observations;
 @property (nonatomic, copy) NSString *status;
 @property (nonatomic) CGRect roi;
 @property (nonatomic, strong) NeuralDetectedObject *trackedObject;
 @property (nonatomic, strong) NeuralDetectedObject *waitingObject;
 @property (nonatomic) CGRect trackedRect;
-- (BOOL)isAlignedWithImageSize:(CGSize)imageSize;
+- (BOOL)isAlignedWithImageSize:(CGSize)imageSize imageRect:(CGRect)imageRect;
 @end
 
 @implementation NeuralDetectionOverlay
-- (BOOL)isAlignedWithImageSize:(CGSize)imageSize {
-    CGFloat width = self.bounds.size.width, height = self.bounds.size.height;
-    // The sample is of the complete app, not the original video texture.
-    // Avoid drawing misplaced boxes in a non-full-screen or rotated window.
+- (BOOL)isAlignedWithImageSize:(CGSize)imageSize imageRect:(CGRect)imageRect {
+    if (CGRectIsEmpty(imageRect)) imageRect=self.bounds;
+    // Direct frames are projected into the actual video rectangle. Refuse
+    // partially visible, zoomed or rotated content instead of guessing.
     UIWindow *window = self.window;
     CGRect windowRect = window ? [self convertRect:self.bounds toView:window] : CGRectZero;
     CGRect windowBounds = window ? window.bounds : CGRectZero;
@@ -148,19 +149,21 @@ static NeuralOverlayRect NeuralMathRect(CGRect r) {
         fabs(windowRect.origin.y - windowBounds.origin.y) <= 2 &&
         fabs(windowRect.size.width - windowBounds.size.width) <= 2 &&
         fabs(windowRect.size.height - windowBounds.size.height) <= 2;
-    return fullScreen && NeuralOverlayAspectMatches(imageSize.width,imageSize.height,width,height);
+    return fullScreen && CGRectContainsRect(CGRectInset(self.bounds,-1,-1),imageRect) &&
+        NeuralOverlayAspectMatches(imageSize.width,imageSize.height,imageRect.size.width,imageRect.size.height);
 }
 - (void)drawRect:(CGRect)dirtyRect {
     CGContextRef context=UIGraphicsGetCurrentContext();
     if (!context) return;
     CGFloat width=self.bounds.size.width,height=self.bounds.size.height;
-    BOOL aligned=[self isAlignedWithImageSize:self.imageSize];
+    CGRect imageRect=CGRectIsEmpty(self.imageRect)?self.bounds:self.imageRect;
+    BOOL aligned=[self isAlignedWithImageSize:self.imageSize imageRect:imageRect];
     UIColor *green = [UIColor colorWithRed:.25 green:1 blue:.58 alpha:1];
     NSDictionary *labelAttributes = @{NSFontAttributeName:[UIFont boldSystemFontOfSize:11],
                                       NSForegroundColorAttributeName:UIColor.whiteColor};
     if (aligned) {
         NeuralOverlayRect region;
-        if (NeuralOverlayProject(NeuralMathRect(self.roi),width,height,&region)) {
+        if (NeuralOverlayProjectInRect(NeuralMathRect(self.roi),NeuralMathRect(imageRect),&region)) {
             CGContextSaveGState(context);
             [[UIColor colorWithRed:.25 green:.75 blue:1 alpha:1] setStroke];
             CGFloat dashes[]={6,4};
@@ -178,8 +181,7 @@ static NeuralOverlayRect NeuralMathRect(CGRect r) {
             CGContextSetLineWidth(context,tracked?3.0:1.5);
             CGRect box = tracked && !CGRectIsEmpty(self.trackedRect)?self.trackedRect:object.boundingBox;
             NeuralOverlayRect rect;
-            if (!NeuralOverlayProject((NeuralOverlayRect){box.origin.x,box.origin.y,box.size.width,box.size.height},
-                                      width,height,&rect)) continue;
+            if (!NeuralOverlayProjectInRect(NeuralMathRect(box),NeuralMathRect(imageRect),&rect)) continue;
             CGRect projected = CGRectMake(rect.x,rect.y,rect.width,rect.height);
             CGContextStrokeRect(context, projected);
             NSString *text = [NSString stringWithFormat:@"%@ %.0f%%", object.label ?: @"objet", object.confidence*100.0];
@@ -193,7 +195,7 @@ static NeuralOverlayRect NeuralMathRect(CGRect r) {
         }
         if (self.waitingObject && !CGRectIsEmpty(self.trackedRect)) {
             NeuralOverlayRect rect;
-            if (NeuralOverlayProject(NeuralMathRect(self.trackedRect),width,height,&rect)) {
+            if (NeuralOverlayProjectInRect(NeuralMathRect(self.trackedRect),NeuralMathRect(imageRect),&rect)) {
                 CGContextSaveGState(context);
                 [[UIColor colorWithRed:1 green:.67 blue:.15 alpha:.8] setStroke];
                 CGFloat dashes[]={5,4};
@@ -442,6 +444,7 @@ static void NeuralM2PairTag(NSData *key,const char *label,uint8_t out[32]) {
 
 @interface MoonlightNeuralCoach ()
 - (BOOL)startCaptureWithTargetFPS:(NSUInteger)fps modelURL:(NSURL *)modelURL;
+- (void)acceptBuffer:(CVPixelBufferRef)buffer orientation:(CGImagePropertyOrientation)orientation direct:(BOOL)direct imageRect:(CGRect)imageRect sourceTime:(double)sourceTime;
 - (void)refreshDetectionOverlay;
 - (void)updateDetectionOverlayTimer;
 - (void)updateM2Bridge;
@@ -456,6 +459,8 @@ static void NeuralM2PairTag(NSData *key,const char *label,uint8_t out[32]) {
     NeuralCaptureState _state;
     BOOL _wanted;
     NSString *_error;
+    BOOL _decodedVideoAvailable;
+    NSString *_decodedVideoReason;
     NeuralDetectionOverlay *_detectionOverlay;
     NSTimer *_detectionOverlayTimer;
     UIButton *_trackingButton;
@@ -473,7 +478,9 @@ static void NeuralM2PairTag(NSData *key,const char *label,uint8_t out[32]) {
     BOOL _m2Connected, _trackingOwnerM2;
     NeuralM2Trigger _m2Trigger;
     // Protected by @synchronized(self): capture gates and statistics.
-    BOOL _accepting, _paused, _busy, _hasPrevious;
+    BOOL _accepting, _paused, _busy, _hasPrevious, _usingDecodedVideo;
+    double _detectorEndToEndSum, _detectorLastEndToEnd;
+    NSUInteger _detectorStaleDrops;
     NSUInteger _generation, _target, _received, _processed, _busyDrops, _unsupported, _ocrCount, _ocrRuns;
     NSUInteger _darkFrames;
     NeuralCadence _cadence;
@@ -497,8 +504,8 @@ static void NeuralM2PairTag(NSData *key,const char *label,uint8_t out[32]) {
     NSString *_detectorName, *_detectorError;
     VNCoreMLRequest *_detectorRequest;
     NSArray<NeuralDetectedObject *> *_detectorObservations;
-    CGSize _detectorImageSize;
-    CGRect _detectorROI, _detectorAppliedROI;
+    CGSize _detectorImageSize, _detectorInputSize;
+    CGRect _detectorROI, _detectorAppliedROI, _detectorImageRect;
     double _detectorLastFrame, _detectorLastSuccess, _detectorIntervalSum, _detectorDuration, _detectorLastMS;
     NSUInteger _detectorRuns, _detectorErrors, _detectorIntervals, _detectorCount;
 
@@ -697,7 +704,7 @@ static void NeuralM2PairTag(NSData *key,const char *label,uint8_t out[32]) {
 // Only one event per newly completed, fresh sample, and only while held.
 // There is no click or synthetic button press. Relative movement is a separate opt-in mode.
 - (void)updateTrackingWithObjects:(NSArray<NeuralDetectedObject *> *)objects
-                             frame:(double)frame imageSize:(CGSize)imageSize roi:(CGRect)roi {
+                             frame:(double)frame imageSize:(CGSize)imageSize imageRect:(CGRect)imageRect roi:(CGRect)roi {
     if (!_trackingEnabled || !_trackingHeld || _trackingLost) return;
     if (UIApplication.sharedApplication.applicationState!=UIApplicationStateActive) {
         [self trackingReleased];
@@ -705,7 +712,7 @@ static void NeuralM2PairTag(NSData *key,const char *label,uint8_t out[32]) {
     }
     double now=CACurrentMediaTime();
     if (!NeuralTrackingFrameFresh(now,frame) ||
-        ![_detectionOverlay isAlignedWithImageSize:imageSize]) {
+        ![_detectionOverlay isAlignedWithImageSize:imageSize imageRect:imageRect]) {
         [self waitForTrackingAtTime:now];
         return;
     }
@@ -738,8 +745,9 @@ static void NeuralM2PairTag(NSData *key,const char *label,uint8_t out[32]) {
         return;
     }
     CGRect box=candidate.boundingBox;
-    CGPoint point=CGPointMake(CGRectGetMidX(box)*_detectionOverlay.bounds.size.width,
-                             (1.0-CGRectGetMidY(box))*_detectionOverlay.bounds.size.height);
+    CGRect content=CGRectIsEmpty(imageRect)?_detectionOverlay.bounds:imageRect;
+    CGPoint point=CGPointMake(content.origin.x+CGRectGetMidX(box)*content.size.width,
+                             content.origin.y+(1.0-CGRectGetMidY(box))*content.size.height);
     CGPoint inParent=[_detectionOverlay convertPoint:point toView:_detectionOverlay.superview];
     // Controller independently checks connection, menu state and video bounds.
     BOOL resetMotion=!_trackingContinuity.confirmed;
@@ -760,7 +768,7 @@ static void NeuralM2PairTag(NSData *key,const char *label,uint8_t out[32]) {
     NSArray *observations = @[];
     CGSize imageSize = CGSizeZero;
     NSString *status = nil;
-    CGRect roi=CGRectZero;
+    CGRect roi=CGRectZero, imageRect=CGRectZero;
     double frame=0;
     @synchronized (self) {
         if (!_detectionMode || !_wanted || _paused || _state == NeuralIdle || _state == NeuralStopping) {
@@ -775,6 +783,7 @@ static void NeuralM2PairTag(NSData *key,const char *label,uint8_t out[32]) {
         }
         roi=CGRectIsEmpty(_detectorAppliedROI)?_detectorROI:_detectorAppliedROI;
         imageSize=_detectorImageSize;
+        imageRect=_detectorImageRect;
         if (_state == NeuralStarting) status = @"Neural • autorisation iOS";
         else if (!NeuralEffectiveFPS(_target)) status = @"Neural • température critique";
         else if (_detectorError) status = @"Neural • erreur Core ML (voir diagnostic)";
@@ -783,12 +792,12 @@ static void NeuralM2PairTag(NSData *key,const char *label,uint8_t out[32]) {
             observations = _detectorObservations ?: @[];
             frame=_detectorLastSuccess;
             double fps = _detectorIntervalSum > 0 ? _detectorIntervals/_detectorIntervalSum : 0;
-            status = [NSString stringWithFormat:@"Neural • %.1f i/s • %.1f ms • %lu obj.",
-                      fps,_detectorLastMS,(unsigned long)_detectorCount];
+            status = [NSString stringWithFormat:@"Neural %@ • %.1f i/s • %.1f ms • %lu obj.",
+                      _usingDecodedVideo?@"Direct":@"ReplayKit",fps,_detectorLastMS,(unsigned long)_detectorCount];
         }
     }
     _trackingButton.hidden=!_trackingEnabled || _state!=NeuralRunning || !_cursorHandler;
-    [self updateTrackingWithObjects:observations frame:frame imageSize:imageSize roi:roi];
+    [self updateTrackingWithObjects:observations frame:frame imageSize:imageSize imageRect:imageRect roi:roi];
     NeuralDetectedObject *confirmed=_trackingContinuity.confirmed?_lockedObject:nil;
     NeuralDetectedObject *waiting=_trackingContinuity.hasLock && !_trackingContinuity.confirmed?_lockedObject:nil;
     if (_trackingHeld && !_trackingLost) {
@@ -801,6 +810,7 @@ static void NeuralM2PairTag(NSData *key,const char *label,uint8_t out[32]) {
                   !CGRectEqualToRect(_detectionOverlay.trackedRect,_trackingDisplayRect) ||
                   !CGRectEqualToRect(_detectionOverlay.roi,roi) ||
                   !CGSizeEqualToSize(_detectionOverlay.imageSize,imageSize) ||
+                  !CGRectEqualToRect(_detectionOverlay.imageRect,imageRect) ||
                   ![_detectionOverlay.status isEqualToString:status];
     if (redraw) {
         _detectionOverlay.observations = observations;
@@ -809,6 +819,7 @@ static void NeuralM2PairTag(NSData *key,const char *label,uint8_t out[32]) {
         _detectionOverlay.trackedRect=_trackingDisplayRect;
         _detectionOverlay.roi=roi;
         _detectionOverlay.imageSize = imageSize;
+        _detectionOverlay.imageRect = imageRect;
         _detectionOverlay.status = status;
         _detectionOverlay.hidden = NO;
         [_detectionOverlay setNeedsDisplay];
@@ -835,9 +846,14 @@ static void NeuralM2PairTag(NSData *key,const char *label,uint8_t out[32]) {
         [self trackingReleased];
         return;
     }
+    double interval=(_target>=60 && !_trackingEnabled)?1.0/60.0:1.0/30.0;
+    if (_detectionOverlayTimer && fabs(_detectionOverlayTimer.timeInterval-interval)>.001) {
+        [_detectionOverlayTimer invalidate];
+        _detectionOverlayTimer=nil;
+    }
     if (!_detectionOverlayTimer) {
         __weak MoonlightNeuralCoach *weakSelf = self;
-        _detectionOverlayTimer = [NSTimer timerWithTimeInterval:1.0/30.0 repeats:YES block:^(NSTimer *timer) {
+        _detectionOverlayTimer = [NSTimer timerWithTimeInterval:interval repeats:YES block:^(NSTimer *timer) {
             MoonlightNeuralCoach *coach = weakSelf;
             if (coach) [coach refreshDetectionOverlay];
             else [timer invalidate];
@@ -860,6 +876,10 @@ static void NeuralM2PairTag(NSData *key,const char *label,uint8_t out[32]) {
     _detectorError = nil;
     _detectorObservations = nil;
     _detectorImageSize = CGSizeZero;
+    _detectorInputSize=CGSizeZero;
+    _detectorImageRect=CGRectZero;
+    _detectorEndToEndSum=_detectorLastEndToEnd=0;
+    _detectorStaleDrops=0;
     _detectorROI=NeuralConfiguredROI();
     _detectorAppliedROI=CGRectZero;
     _detectorLastFrame = _detectorLastSuccess = _detectorIntervalSum = _detectorDuration = _detectorLastMS = 0;
@@ -907,6 +927,36 @@ static void NeuralM2PairTag(NSData *key,const char *label,uint8_t out[32]) {
     @synchronized (self) { return _previewEnabled ? _previewImage : nil; }
 }
 
+- (void)setDecodedVideoAvailable:(BOOL)available reason:(NSString *)reason {
+    NSAssert(NSThread.isMainThread,@"Decoder lifecycle must run on main thread");
+    _decodedVideoAvailable=available;
+    _decodedVideoReason=[reason copy];
+    // On a decoder fallback the current source is no longer valid. Stop
+    // analysis and release any hold. The user can explicitly restart with ReplayKit.
+    BOOL wasDirect;
+    @synchronized(self) { wasDirect=_usingDecodedVideo; }
+    if (!available && wasDirect && _wanted) {
+        [self stop];
+        _error=@"Flux direct interrompu. Relance la détection pour utiliser ReplayKit.";
+    }
+}
+- (void)acceptDecodedVideoFrame:(CVPixelBufferRef)buffer videoRect:(CGRect)videoRect sourceTime:(double)sourceTime {
+    NSAssert(NSThread.isMainThread,@"Decoded frames must be delivered on main thread");
+    if (!buffer || !_decodedVideoAvailable || !_detectionOverlay.superview) return;
+    CGRect rect=[_detectionOverlay convertRect:videoRect fromView:_detectionOverlay.superview];
+    CGSize dimensions=CGSizeMake(CVPixelBufferGetWidth(buffer),CVPixelBufferGetHeight(buffer));
+    if (CGRectIsEmpty(videoRect) || CGRectIsEmpty(rect) || ![_detectionOverlay isAlignedWithImageSize:dimensions imageRect:rect]) {
+        @synchronized(self) {
+            if (_usingDecodedVideo) {
+                _generation++;
+                _detectorObservations=nil;
+                _detectorLastSuccess=0;
+            }
+        }
+        return;
+    }
+    [self acceptBuffer:buffer orientation:kCGImagePropertyOrientationUp direct:YES imageRect:rect sourceTime:sourceTime];
+}
 - (void)startWithTargetFPS:(NSUInteger)fps {
     [self setTrackingEnabled:NO relative:NO];
     [self startCaptureWithTargetFPS:fps modelURL:nil];
@@ -940,9 +990,10 @@ static void NeuralM2PairTag(NSData *key,const char *label,uint8_t out[32]) {
         return YES;
     }
     if (_state != NeuralIdle) return NO;
+    BOOL direct=_decodedVideoAvailable;
     RPScreenRecorder *recorder = RPScreenRecorder.sharedRecorder;
     _error = nil;
-    if (!recorder.available || recorder.recording) {
+    if (!direct && (!recorder.available || recorder.recording)) {
         _error = @"Capture indisponible ou déjà utilisée par une autre fonction.";
         return NO;
     }
@@ -950,6 +1001,7 @@ static void NeuralM2PairTag(NSData *key,const char *label,uint8_t out[32]) {
         _generation++;
         [self resetDetectorWithURL:modelURL];
         _target = fps;
+        _usingDecodedVideo=direct;
         _accepting = NO;
         _paused = NO;
         _hasPrevious = NO;
@@ -968,6 +1020,12 @@ static void NeuralM2PairTag(NSData *key,const char *label,uint8_t out[32]) {
         _elapsedProcessing = _motionSum = 0;
     }
     _wanted = YES;
+    if (direct) {
+        _state=NeuralRunning;
+        @synchronized(self) { _accepting=YES; }
+        [self updateDetectionOverlayTimer];
+        return YES;
+    }
     _state = NeuralStarting;
     [self updateDetectionOverlayTimer];
     recorder.microphoneEnabled = NO;
@@ -1006,6 +1064,7 @@ static void NeuralM2PairTag(NSData *key,const char *label,uint8_t out[32]) {
 
 - (void)stop {
     NSAssert(NSThread.isMainThread, @"Neural lifecycle must run on main thread");
+    [self cancelM2Pairing];
     [self stopM2Bridge];
     _wanted = NO;
     _trackingEnabled=NO;
@@ -1024,6 +1083,13 @@ static void NeuralM2PairTag(NSData *key,const char *label,uint8_t out[32]) {
         _detectorObservations = nil;
         _detectorLastFrame = _detectorLastSuccess = 0;
     }
+    BOOL wasDirect;
+    @synchronized(self) { wasDirect=_usingDecodedVideo; _usingDecodedVideo=NO; }
+    if (wasDirect) {
+        _state=NeuralIdle;
+        [self updateDetectionOverlayTimer];
+        return;
+    }
     [self updateDetectionOverlayTimer];
     if (_state != NeuralRunning) return; // A pending start will stop on completion.
     _state = NeuralStopping;
@@ -1036,19 +1102,22 @@ static void NeuralM2PairTag(NSData *key,const char *label,uint8_t out[32]) {
 }
 
 - (void)acceptSample:(CMSampleBufferRef)sample {
-    CVPixelBufferRef buffer = CMSampleBufferGetImageBuffer(sample);
+    CVPixelBufferRef buffer=CMSampleBufferGetImageBuffer(sample);
+    if (buffer) [self acceptBuffer:buffer orientation:NeuralSampleOrientation(sample) direct:NO imageRect:CGRectZero sourceTime:CACurrentMediaTime()];
+}
+- (void)acceptBuffer:(CVPixelBufferRef)buffer orientation:(CGImagePropertyOrientation)orientation direct:(BOOL)direct imageRect:(CGRect)imageRect sourceTime:(double)sourceTime {
     if (!buffer) return;
-    double now = CACurrentMediaTime();
+    double now=CACurrentMediaTime();
     NSUInteger generation, previewEpoch;
     BOOL doOCR, doPreview, doFeature;
     VNFeaturePrintObservation *previousFeature = nil;
     NSURL *detectorURL = nil;
     VNCoreMLRequest *detectorRequest = nil;
     BOOL detectorLoadFailed = NO;
-    CGImagePropertyOrientation orientation = kCGImagePropertyOrientationUp;
     CGRect detectorROI=CGRectMake(0,0,1,1);
     @synchronized (self) {
-        if (!_accepting || _paused) return;
+        if (!_accepting || _paused || direct!=_usingDecodedVideo) return;
+        if (!isfinite(sourceTime) || sourceTime>now || now-sourceTime>.35) { _detectorStaleDrops++; return; }
         NSUInteger effective = NeuralEffectiveFPS(_target);
         if (!effective) {
             _cadence = (NeuralCadence){0};
@@ -1077,7 +1146,6 @@ static void NeuralM2PairTag(NSData *key,const char *label,uint8_t out[32]) {
         detectorRequest = _detectorRequest;
         detectorLoadFailed = _detectorLoadFailed;
         detectorROI=_detectorROI;
-        if (detectorURL) orientation = NeuralSampleOrientation(sample);
         doFeature = !_detectionMode && now - _lastFeature >= (effective <= 15 ? 1.0 : 0.5);
         if (doFeature) {
             _lastFeature = now;
@@ -1093,7 +1161,10 @@ static void NeuralM2PairTag(NSData *key,const char *label,uint8_t out[32]) {
             double begin = CACurrentMediaTime();
             uint8_t grid[NeuralGridCount];
             UIImage *thumbnail = nil;
-            BOOL valid = doPreview ? NeuralReadGrid(buffer, grid, &thumbnail) : NeuralReadGrid(buffer, grid, NULL);
+            // Detection needs no CPU pixel lock or luminance grid unless
+            // the optional preview was explicitly requested. Vision reads NV12 directly.
+            BOOL needsGrid=!detectorURL || doPreview;
+            BOOL valid=needsGrid && NeuralReadGrid(buffer,grid,doPreview?&thumbnail:NULL);
             VNFeaturePrintObservation *feature = nil;
             float distance = 0;
             BOOL compared = NO;
@@ -1132,10 +1203,10 @@ static void NeuralM2PairTag(NSData *key,const char *label,uint8_t out[32]) {
             CGRect appliedROI=detectorROI;
             NSUInteger objectCount = 0;
             double detectorTime = 0;
-            CGSize imageSize = CGSizeZero;
+            CGSize imageSize = CGSizeZero, inputSize=CGSizeZero;
             if (detectorURL && !detectorLoadFailed) {
                 if (!request) {
-                    VNCoreMLModel *model = NeuralLoadCoreML(detectorURL,&detectorError);
+                    VNCoreMLModel *model = NeuralLoadCoreMLWithInputSize(detectorURL,&inputSize,&detectorError);
                     if (model) request = NeuralObjectRequest(model);
                     if (!request) loadFailed = YES;
                 }
@@ -1201,12 +1272,17 @@ static void NeuralM2PairTag(NSData *key,const char *label,uint8_t out[32]) {
                     if (detectorURL && !detectorLoadFailed) {
                         self->_detectorRequest = request;
                         self->_detectorLoadFailed = loadFailed;
+                        if (inputSize.width>0 && inputSize.height>0) self->_detectorInputSize=inputSize;
                         if (detectorOK) {
                             if (self->_detectorLastFrame && now-self->_detectorLastFrame <= 1.0) {
                                 self->_detectorIntervalSum += now-self->_detectorLastFrame;
                                 self->_detectorIntervals++;
                             }
-                            self->_detectorLastFrame = self->_detectorLastSuccess = now;
+                            self->_detectorLastFrame = now;
+                            self->_detectorLastSuccess = sourceTime;
+                            self->_detectorImageRect=imageRect;
+                            self->_detectorLastEndToEnd=(end-sourceTime)*1000.0;
+                            self->_detectorEndToEndSum+=self->_detectorLastEndToEnd;
                             self->_detectorRuns++;
                             self->_detectorDuration += detectorTime;
                             self->_detectorLastMS = detectorTime*1000.0;
@@ -1222,7 +1298,7 @@ static void NeuralM2PairTag(NSData *key,const char *label,uint8_t out[32]) {
                             self->_detectorLastFrame = self->_detectorLastSuccess = 0;
                         }
                     }
-                    if (valid) {
+                    if (detectorURL?detectorOK:valid) {
                         if (self->_lastProcessed && now - self->_lastProcessed <= 1.0) {
                             self->_processedDuration += now - self->_lastProcessed;
                             self->_processedIntervals++;
@@ -1230,6 +1306,7 @@ static void NeuralM2PairTag(NSData *key,const char *label,uint8_t out[32]) {
                         self->_processed++;
                         self->_lastProcessed = now;
                         self->_elapsedProcessing += end - begin;
+                        if (valid) {
                         unsigned int brightness = 0, difference = 0;
                         for (NSUInteger i = 0; i < NeuralGridCount; i++) {
                             brightness += grid[i];
@@ -1242,6 +1319,7 @@ static void NeuralM2PairTag(NSData *key,const char *label,uint8_t out[32]) {
                         }
                         memcpy(self->_previous, grid, sizeof(grid));
                         self->_hasPrevious = YES;
+                        }
                         if (ocrOK) { self->_ocrCount = textBlocks; self->_ocrRuns++; }
                         if (doPreview && thumbnail && self->_previewEnabled && previewEpoch == self->_previewEpoch) {
                             self->_previewImage = thumbnail;
@@ -1258,7 +1336,7 @@ static void NeuralM2PairTag(NSData *key,const char *label,uint8_t out[32]) {
                                 }
                             } else self->_featureErrors++;
                         }
-                    } else self->_unsupported++;
+                    } else if (needsGrid && !valid) self->_unsupported++;
                 }
                 self->_busy = NO;
             }
@@ -1281,6 +1359,7 @@ static void NeuralM2PairTag(NSData *key,const char *label,uint8_t out[32]) {
         NSUInteger effective = NeuralEffectiveFPS(_target);
         NSMutableString *report = [NSMutableString stringWithFormat:
             @"%@ • cible %lu i/s • plafond actuel %lu i/s", status, (unsigned long)_target, (unsigned long)effective];
+        [report appendFormat:@"\nSource : %@ • décodeur : %@",_usingDecodedVideo?@"VideoToolbox direct":@"ReplayKit",_decodedVideoReason?:@"standard"];
         if (_error) [report appendFormat:@"\nCapture : %@", _error];
         if (_received > 1) {
             [report appendFormat:@"\nCapture %.1f i/s • analysées %.1f i/s\nTraitement moyen %.1f ms • %lu images analysées\nImages écartées : cadence %lu • analyse occupée %lu • formats non gérés %lu",
@@ -1305,6 +1384,10 @@ static void NeuralM2PairTag(NSData *key,const char *label,uint8_t out[32]) {
             [report appendFormat:@"\n\nDétection Core ML : %@\n%.1f inférences réussies/s • moyenne %.1f ms • dernière %.1f ms\n%lu inférences réussies • %lu erreurs • %lu objets (dernière image)",
                 _detectorName ?: @"Modèle importé",fps,mean,_detectorLastMS,
                 (unsigned long)_detectorRuns,(unsigned long)_detectorErrors,(unsigned long)_detectorCount];
+            if (_detectorInputSize.width>0 && _detectorInputSize.height>0)
+                [report appendFormat:@"\nEntrée Core ML : %.0f × %.0f",_detectorInputSize.width,_detectorInputSize.height];
+            [report appendFormat:@"\nImage source : %.0f × %.0f • fin d’inférence depuis réception : %.1f ms (moy.) • dernière %.1f ms • images périmées %lu",
+                _detectorImageSize.width,_detectorImageSize.height,_detectorRuns?_detectorEndToEndSum/_detectorRuns:0,_detectorLastEndToEnd,(unsigned long)_detectorStaleDrops];
             if (_detectorError) [report appendFormat:@"\nErreur Core ML : %@",_detectorError];
             [report appendFormat:@"\nZone : %.0f × %.0f %% du cadre (rectangle bleu).",
                 _detectorROI.size.width*100,_detectorROI.size.height*100];

@@ -9,6 +9,7 @@
 /* Begin PBXBuildFile section */
 		A8F0E1030000000000000001 /* CoreML.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = A8F0E1030000000000000002 /* CoreML.framework */; };
 		A8F0E1060000000000000001 /* CoreImage.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = A8F0E1060000000000000002 /* CoreImage.framework */; };
+		A8F0E1080000000000000001 /* VideoToolbox.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = A8F0E1080000000000000002 /* VideoToolbox.framework */; };
 		A8F0E1070000000000000001 /* Security.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = A8F0E1070000000000000002 /* Security.framework */; };
 		A8F0E1020000000000000001 /* NeuralStudioViewController.m in Sources */ = {isa = PBXBuildFile; fileRef = A8F0E1020000000000000003 /* NeuralStudioViewController.m */; };
 		A8F0E1020000000000000006 /* UniformTypeIdentifiers.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = A8F0E1020000000000000004 /* UniformTypeIdentifiers.framework */; };
@@ -210,6 +211,7 @@
 /* Begin PBXFileReference section */
 		A8F0E1030000000000000002 /* CoreML.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = CoreML.framework; path = System/Library/Frameworks/CoreML.framework; sourceTree = SDKROOT; };
 		A8F0E1060000000000000002 /* CoreImage.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = CoreImage.framework; path = System/Library/Frameworks/CoreImage.framework; sourceTree = SDKROOT; };
+		A8F0E1080000000000000002 /* VideoToolbox.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = VideoToolbox.framework; path = System/Library/Frameworks/VideoToolbox.framework; sourceTree = SDKROOT; };
 		A8F0E1070000000000000002 /* Security.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Security.framework; path = System/Library/Frameworks/Security.framework; sourceTree = SDKROOT; };
 		A8F0E1050000000000000002 /* NeuralModelAccess.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = NeuralModelAccess.h; sourceTree = "<group>"; };
 		A8F0E1050000000000000003 /* NeuralOverlayMath.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = NeuralOverlayMath.h; sourceTree = "<group>"; };
@@ -412,6 +414,7 @@
 				A8F0E1010000000000000007 /* Vision.framework in Frameworks */,
 				A8F0E1030000000000000001 /* CoreML.framework in Frameworks */,
 				A8F0E1060000000000000001 /* CoreImage.framework in Frameworks */,
+				A8F0E1080000000000000001 /* VideoToolbox.framework in Frameworks */,
 				A8F0E1070000000000000001 /* Security.framework in Frameworks */,
 				A8F0E1020000000000000006 /* UniformTypeIdentifiers.framework in Frameworks */,
 				A8F0E1020000000000000007 /* ImageIO.framework in Frameworks */,
@@ -493,6 +496,7 @@
 				A8F0E1010000000000000005 /* Vision.framework */,
 				A8F0E1030000000000000002 /* CoreML.framework */,
 				A8F0E1060000000000000002 /* CoreImage.framework */,
+				A8F0E1080000000000000002 /* VideoToolbox.framework */,
 				A8F0E1070000000000000002 /* Security.framework */,
 				A8F0E1020000000000000004 /* UniformTypeIdentifiers.framework */,
 				A8F0E1020000000000000005 /* ImageIO.framework */,

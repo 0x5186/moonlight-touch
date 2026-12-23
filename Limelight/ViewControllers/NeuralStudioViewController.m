@@ -125,12 +125,25 @@ static BOOL StudioCheckModelSource(NSURL *url, NSError **error) {
     return YES;
 }
 
-VNCoreMLModel *NeuralLoadCoreML(NSURL *compiled, NSError **error) {
+VNCoreMLModel *NeuralLoadCoreMLWithInputSize(NSURL *compiled, CGSize *inputSize, NSError **error) {
+    if (inputSize) *inputSize=CGSizeZero;
     MLModelConfiguration *configuration=[[MLModelConfiguration alloc] init];
     configuration.computeUnits=MLComputeUnitsAll;
     MLModel *model=[MLModel modelWithContentsOfURL:compiled configuration:configuration error:error];
     if (!model) return nil;
+    if (inputSize) {
+        for (MLFeatureDescription *feature in model.modelDescription.inputDescriptionsByName.allValues) {
+            if (feature.type==MLFeatureTypeImage && feature.imageConstraint) {
+                *inputSize=CGSizeMake(feature.imageConstraint.pixelsWide,feature.imageConstraint.pixelsHigh);
+                break;
+            }
+        }
+    }
     return [VNCoreMLModel modelForMLModel:model error:error];
+}
+
+VNCoreMLModel *NeuralLoadCoreML(NSURL *compiled, NSError **error) {
+    return NeuralLoadCoreMLWithInputSize(compiled,NULL,error);
 }
 
 VNCoreMLRequest *NeuralObjectRequest(VNCoreMLModel *model) {

@@ -10,6 +10,7 @@
 #import "OnScreenControls.h"
 #import "Moonlight-Swift.h"
 #import "StreamConfiguration.h"
+#import <CoreVideo/CoreVideo.h>
 
 @protocol UserInteractionDelegate <NSObject>
 
@@ -32,6 +33,9 @@
 - (OnScreenControlsLevel) getCurrentOscState;
 
 #if !TARGET_OS_TV
+// Called on the main thread with a borrowed decoded frame and its video rect.
+@property(nonatomic,copy) void (^neuralVideoFrameHandler)(CVPixelBufferRef buffer, CGRect videoRect, double sourceTime);
+@property(nonatomic,copy) void (^neuralVideoStateHandler)(BOOL available, NSString *reason);
 - (void) updateCursorLocation:(CGPoint)location isMouse:(BOOL)isMouse;
 // Absolute desktop pointer only. Reject points outside the video area.
 - (BOOL)sendNeuralCursorPoint:(CGPoint)location;
