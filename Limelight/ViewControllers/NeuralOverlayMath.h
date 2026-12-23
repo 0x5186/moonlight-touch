@@ -127,6 +127,26 @@ static inline NeuralOverlayRect NeuralRectBlend(NeuralOverlayRect previous,Neura
         previous.height+(current.height-previous.height)*weight};
 }
 
+// The direct decoder is only considered stalled during continuous input.
+// A paused display link, a menu, or an idle host is not a decoder failure.
+static inline bool NeuralVideoSubmissionGap(double now,double lastSubmit) {
+    return lastSubmit<=0 || now<lastSubmit || now-lastSubmit>.5;
+}
+static inline bool NeuralVideoOutputTimedOut(double now,double lastSubmit,double lastOutputOrStart) {
+    return isfinite(now) && isfinite(lastSubmit) && isfinite(lastOutputOrStart) &&
+        lastSubmit>0 && lastOutputOrStart>0 && now>=lastSubmit &&
+        now-lastSubmit<=.5 && now-lastOutputOrStart>1.5;
+}
+
+// Keep the explicitly selected source for a follow session. Return zero
+// instead of silently starting a different source after the direct path fails.
+static inline unsigned int NeuralFollowTargetFPS(bool directRequested,bool directAvailable,bool runningReplayKit) {
+    if (directRequested && (!directAvailable || runningReplayKit)) return 0;
+    return directAvailable && !runningReplayKit ? 60 : 30;
+}
+
+enum { NeuralRelativeMaxStepLimit = 160 };
+
 // Pointer-lock demo applications consume small relative motion counts, not
 // desktop absolute positions. Input error is normalized to half the video
 // dimensions, and each axis is bounded independently. State belongs to a hold.
@@ -162,7 +182,7 @@ static inline NeuralRelativeDelta NeuralRelativeMotionStepWithGain(NeuralRelativ
         *state=(NeuralRelativeMotion){0};
         return delta;
     }
-    int cap=(int)NeuralClamp(isfinite(maxStep)?maxStep:16,1,80);
+    int cap=(int)NeuralClamp(isfinite(maxStep)?maxStep:16,1,NeuralRelativeMaxStepLimit);
     double retention=NeuralClamp(isfinite(smoothingPercent)?smoothingPercent:50,0,90)/100;
     gain=NeuralClamp(isfinite(gain)?gain:2.0,1.0,4.0);
     delta.x=NeuralRelativeAxis(errorX,cap,gain,retention,&state->filteredX,&state->residualX);

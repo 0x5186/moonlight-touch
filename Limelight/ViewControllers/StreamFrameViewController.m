@@ -14,6 +14,7 @@
 #import "DataManager.h"
 #if !TARGET_OS_TV
 #import "MoonlightNeuralCoach.h"
+#import "NeuralOverlayMath.h"
 #endif
 
 #include <sys/socket.h>
@@ -333,7 +334,7 @@ typedef NS_ENUM(NSInteger, TouchMenuPage) {
     if (self.page==TouchMenuNeural) {
         BOOL preview=[self.neuralCoach isPreviewEnabled];
         return @[
-            [self group:@"Détection Core ML · V0.11" rows:@[
+            [self group:@"Détection Core ML · V0.12" rows:@[
                 [self item:@"neuralDetect30" title:@"Activer la détection · 30 i/s" detail:@"Utilise le modèle importé dans Neural Studio. Rectangles et mesures en direct, sans envoyer de commandes au PC." kind:@"link"],
                 [self item:@"neuralDetect15" title:@"Activer la détection · 15 i/s" detail:@"Mode de test à charge réduite. Cadence réelle variable." kind:@"link"],
                 [self item:@"neuralDetect60" title:@"Détection expérimentale · 60 i/s" detail:@"Affichage des objets uniquement. Mesure la cadence maximale sans changer les contrôles." kind:@"link"]]],
@@ -345,10 +346,10 @@ typedef NS_ENUM(NSInteger, TouchMenuPage) {
                 [self slider:@"NeuralROICenterX" title:@"Position horizontale" detail:@"0 % = gauche, 100 % = droite. La zone reste dans l’image." min:0 max:100 step:5 fallback:50 unit:@" %"],
                 [self slider:@"NeuralROICenterY" title:@"Position verticale" detail:@"0 % = haut, 100 % = bas. La zone reste dans l’image." min:0 max:100 step:5 fallback:50 unit:@" %"]]],
             [self group:@"Test du curseur (bureau)" rows:@[
-                [self item:@"neuralTrack30" title:@"Suivi du curseur absolu · 30 i/s" detail:@"Pour le bureau, avec le curseur libre. Maintiens Suivre : une perte temporaire ne termine plus le suivi. Aucun clic." kind:@"link"]]],
+                [self item:@"neuralTrack30" title:@"Suivi du curseur absolu" detail:@"Pour le bureau : direct jusqu’à 60 i/s ou ReplayKit 30 i/s. Maintiens Suivre. Aucun clic." kind:@"link"]]],
             [self group:@"Démo 3D personnelle · caméra relative" rows:@[
-                [self item:@"neuralRelative30" title:@"Activer le suivi relatif · 30 i/s" detail:@"Pour ta démo 3D plein écran à souris verrouillée. Maintiens Suivre pour attendre et reprendre sur une nouvelle détection valide. Ne pas utiliser pour le bureau." kind:@"link"],
-                [self slider:@"NeuralRelativeMaxStep" title:@"Déplacement maximal" detail:@"Limite par image et par axe. Commence à 16, puis augmente progressivement." min:1 max:80 step:1 fallback:16 unit:@" unités"],
+                [self item:@"neuralRelative30" title:@"Activer le suivi relatif" detail:@"Pour ta démo 3D personnelle à souris verrouillée : direct jusqu’à 60 i/s ou ReplayKit 30 i/s. Ne pas utiliser pour le bureau." kind:@"link"],
+                [self slider:@"NeuralRelativeMaxStep" title:@"Déplacement maximal" detail:@"Limite par image et par axe. Commence à 16, puis augmente progressivement." min:1 max:NeuralRelativeMaxStepLimit step:1 fallback:16 unit:@" unités"],
                 [self slider:@"NeuralRelativeGain" title:@"Réactivité" detail:@"Augmente la correction pour un même écart. Garde la limite de déplacement." min:100 max:400 step:25 fallback:200 unit:@" %"],
                 [self slider:@"NeuralRelativeSmoothing" title:@"Lissage" detail:@"Plus élevé = mouvement plus progressif, mais plus lent à réagir." min:0 max:90 step:5 fallback:50 unit:@" %"]]],
             [self group:@"Souris physique du PC · réseau local" rows:@[
@@ -358,7 +359,7 @@ typedef NS_ENUM(NSInteger, TouchMenuPage) {
                 [self item:@"neural30" title:@"Démarrer / passer à 30 i/s" detail:@"Mode recommandé. Capture de l’écran de Moonlight après autorisation iOS." kind:@"link"],
                 [self item:@"neural60" title:@"Démarrer / passer à 60 i/s" detail:@"Mode performance expérimental. Cadence réelle variable." kind:@"link"],
                 [self item:@"neuralStop" title:@"Arrêter l’analyse et la détection" detail:@"Libère la capture. Aucun enregistrement ni envoi de vidéo." kind:@"danger"]]],
-            [self group:@"Diagnostic" rows:@[[self item:@"neuralReport" title:@"Mesures de la session · V0.11" detail:[self.neuralCoach report] kind:@"info"]]],
+            [self group:@"Diagnostic" rows:@[[self item:@"neuralReport" title:@"Mesures de la session · V0.12" detail:[self.neuralCoach report] kind:@"info"]]],
             [self group:@"Aperçu local" rows:@[
                 [self item:@"neuralPreviewToggle" title:preview?@"Désactiver l’aperçu":@"Activer l’aperçu" detail:@"Une miniature en niveaux de gris en mémoire, sans sauvegarde. Désactivée par défaut." kind:@"link"],
                 [self item:@"neuralPreviewImage" title:@"Dernière image analysée" detail:preview?@"Après activation, reprends le jeu quelques secondes puis reviens ici. L’image est figée pendant le menu.":@"Active l’aperçu pour vérifier le contenu effectivement capturé." kind:@"info"]]]
@@ -1312,13 +1313,14 @@ typedef NS_ENUM(NSInteger, TouchMenuPage) {
                 BOOL tracking=[action isEqualToString:@"neuralTrack30"] || relative;
                 BOOL ready = strongSelf->_neuralStreamReady && UIApplication.sharedApplication.applicationState==UIApplicationStateActive;
                 NSUInteger detectorFPS=[action isEqualToString:@"neuralDetect60"]?60:([action isEqualToString:@"neuralDetect15"]?15:30);
-                if (!ready || ![strongSelf->_neuralCoach startDetectionWithTargetFPS:detectorFPS]) {
-                    NSString *message = ready ? @"Vérifie qu’un modèle Core ML est importé dans Neural Studio et que la capture n’est pas occupée. Tu peux arrêter l’analyse, puis réessayer." : @"Attends la connexion du stream avant d’activer la détection.";
+                BOOL started=ready && (tracking?
+                    [strongSelf->_neuralCoach startFollowingRelative:relative]:
+                    [strongSelf->_neuralCoach startDetectionWithTargetFPS:detectorFPS]);
+                if (!started) {
+                    NSString *message = ready ? ([strongSelf->_neuralCoach captureError]?:@"Vérifie qu’un modèle Core ML est importé et que la capture n’est pas occupée. Arrête l’analyse puis réessaie.") : @"Attends la connexion du stream avant d’activer la détection.";
                     UIAlertController *notice=[UIAlertController alertControllerWithTitle:@"Moonlight Neural" message:message preferredStyle:UIAlertControllerStyleAlert];
                     [notice addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
                     [strongSelf presentViewController:notice animated:YES completion:nil];
-                } else {
-                    [strongSelf->_neuralCoach setTrackingEnabled:tracking relative:relative];
                 }
             }
             else if ([action isEqualToString:@"neural30"] || [action isEqualToString:@"neural60"]) {

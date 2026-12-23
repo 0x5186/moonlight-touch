@@ -11,6 +11,7 @@
 #if !TARGET_OS_TV
 #import <VideoToolbox/VideoToolbox.h>
 #import <QuartzCore/QuartzCore.h>
+#import "../ViewControllers/NeuralOverlayMath.h"
 #endif
 
 #if !__has_include(<libavcodec/avcodec.h>)
@@ -52,7 +53,7 @@ extern int ff_isom_write_av1c(AVIOContext *pb, const uint8_t *buf, int size,
     CVPixelBufferRef neuralPendingFrame;
     CMVideoFormatDescriptionRef neuralRawFormat, neuralCompressedFormat;
     CMTime neuralPendingPTS, neuralLastPTS;
-    double neuralPendingSourceTime, neuralFirstSubmitTime, neuralLastOutputTime;
+    double neuralPendingSourceTime, neuralFirstSubmitTime, neuralLastOutputTime, neuralLastSubmitTime;
 #endif
 }
 
@@ -72,7 +73,7 @@ extern int ff_isom_write_av1c(AVIOContext *pb, const uint8_t *buf, int size,
     }
     if (neuralRawFormat) { CFRelease(neuralRawFormat); neuralRawFormat=NULL; }
     if (neuralCompressedFormat) { CFRelease(neuralCompressedFormat); neuralCompressedFormat=NULL; }
-    neuralFirstSubmitTime=neuralLastOutputTime=0;
+    neuralFirstSubmitTime=neuralLastOutputTime=neuralLastSubmitTime=0;
 }
 - (void)publishNeuralDirectState:(BOOL)available reason:(NSString *)reason {
     neuralDirectPublished=available;
@@ -188,7 +189,11 @@ extern int ff_isom_write_av1c(AVIOContext *pb, const uint8_t *buf, int size,
     NSUInteger generation;
     @synchronized(self) { generation=neuralDecoderGeneration; }
     double sourceTime=CACurrentMediaTime();
-    if (!neuralFirstSubmitTime) neuralFirstSubmitTime=sourceTime;
+    if (NeuralVideoSubmissionGap(sourceTime,neuralLastSubmitTime)) {
+        neuralFirstSubmitTime=sourceTime;
+        neuralLastOutputTime=0;
+    }
+    neuralLastSubmitTime=sourceTime;
     __weak VideoDecoderRenderer *weakSelf=self;
     VTDecodeInfoFlags infoFlags=0;
     OSStatus status=VTDecompressionSessionDecodeFrameWithOutputHandler(neuralDecoder,sample,
@@ -288,9 +293,10 @@ int DrSubmitDecodeUnit(PDECODE_UNIT decodeUnit);
 - (void)displayLinkCallback:(CADisplayLink *)sender
 {
 #if !TARGET_OS_TV
-    // A decoder that silently stops producing images is also a failure.
+    // A silent decoder is a failure only while input remains continuous.
+    // Time spent with a paused display link or in a menu must not trigger it.
     double lastOutput=neuralLastOutputTime?:neuralFirstSubmitTime;
-    if (neuralDecoder && lastOutput>0 && CACurrentMediaTime()-lastOutput>1.5) {
+    if (neuralDecoder && NeuralVideoOutputTimedOut(CACurrentMediaTime(),neuralLastSubmitTime,lastOutput)) {
         [self disableNeuralDecoder:@"VideoToolbox sans image : retour au décodeur standard."];
         [self reinitializeDisplayLayer];
         LiRequestIdrFrame();

@@ -65,7 +65,25 @@ int main(void) {
     d=NeuralRelativeMotionStepWithGain(&motion,1,-1,40,0,2);
     assert(d.x==40 && d.y==-40);
     d=NeuralRelativeMotionStepWithGain(&motion,1,-1,1000,0,4);
-    assert(d.x==80 && d.y==-80);
+    assert(d.x==160 && d.y==-160);
+    motion=(NeuralRelativeMotion){0};
+    d=NeuralRelativeMotionStepWithGain(&motion,1,-1,80,0,4);
+    assert(d.x==80 && d.y==-80); // Existing saved cap keeps its meaning.
+    d=NeuralRelativeMotionStepWithGain(&motion,0,0,160,50,4);
+    assert(d.x==0 && d.y==0);
+    d=NeuralRelativeMotionStepWithGain(&motion,-1,1,160,50,4);
+    assert(d.x==-80 && d.y==80);
+    assert(NeuralFollowTargetFPS(true,true,false)==60);
+    assert(NeuralFollowTargetFPS(true,false,false)==0);
+    assert(NeuralFollowTargetFPS(true,true,true)==0);
+    assert(NeuralFollowTargetFPS(false,false,false)==30);
+    assert(NeuralFollowTargetFPS(false,true,true)==30);
+    assert(NeuralVideoSubmissionGap(4,2));
+    assert(!NeuralVideoSubmissionGap(4,3.8));
+    assert(NeuralVideoOutputTimedOut(4,3.9,2));
+    assert(!NeuralVideoOutputTimedOut(4,2.4,2)); // Deliberate idle gap.
+    assert(!NeuralVideoOutputTimedOut(4,3.9,3.8));
+    assert(!NeuralVideoOutputTimedOut(4,0,0));
     motion=(NeuralRelativeMotion){0};
     d=NeuralRelativeMotionStepWithGain(&motion,.1,-.1,40,0,2);
     assert(d.x==8 && d.y==-8);

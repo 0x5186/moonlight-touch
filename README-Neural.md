@@ -1,4 +1,10 @@
-# Moonlight Neural — prototype 0.9 (iOS)
+# Moonlight Neural — prototype 0.12 (iOS)
+
+## New in 0.12: direct-video follow and explicit source diagnostics
+
+For your own desktop or personal 3D demo, the existing explicit follow modes now request up to 60 FPS when the direct decoder is available; ReplayKit follow remains at 30 FPS. The overlay checks for a new completed sample at the corresponding cadence. The detected frame still has to be fresh, mapped to the video content correctly, and the hold still has to be active. A genuine decoder failure stops direct analysis and releases the hold; follow refuses to silently restart on ReplayKit when direct was selected at connection. Reconnect to retry direct, or switch the source off and reconnect for ReplayKit. The diagnostic distinguishes an inactive detector from ReplayKit and reports the decoder failure reason. The decoder watchdog ignores gaps when frames are not being submitted continuously (e.g. a paused display link).
+
+The relative-motion slider supports 1–160 units per axis per confirmed frame, keeping the previous default and saved settings. Increase gradually and verify that releasing the button, hiding the app or losing valid detections stops the motion. Faster detection and larger motion limits do not guarantee stability; validate on your own demo. No change to Windows M2 pairing, model export or local-only processing. The V0.11 measurements below are historical.
 
 ## New in 0.11: local direct-video beta and detection diagnostics
 

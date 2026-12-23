@@ -459,7 +459,7 @@ static void NeuralM2PairTag(NSData *key,const char *label,uint8_t out[32]) {
     NeuralCaptureState _state;
     BOOL _wanted;
     NSString *_error;
-    BOOL _decodedVideoAvailable;
+    BOOL _decodedVideoAvailable, _directRequestedForSession;
     NSString *_decodedVideoReason;
     NeuralDetectionOverlay *_detectionOverlay;
     NSTimer *_detectionOverlayTimer;
@@ -515,6 +515,7 @@ static void NeuralM2PairTag(NSData *key,const char *label,uint8_t out[32]) {
     if ((self = [super init])) {
         _analysisQueue = dispatch_queue_create("com.moonlight.neural.analysis", DISPATCH_QUEUE_SERIAL);
         _target = 30;
+        _directRequestedForSession=[NSUserDefaults.standardUserDefaults boolForKey:@"NeuralDirectDecoder"];
     }
     return self;
 }
@@ -846,7 +847,7 @@ static void NeuralM2PairTag(NSData *key,const char *label,uint8_t out[32]) {
         [self trackingReleased];
         return;
     }
-    double interval=(_target>=60 && !_trackingEnabled)?1.0/60.0:1.0/30.0;
+    double interval=_target>=60?1.0/60.0:1.0/30.0;
     if (_detectionOverlayTimer && fabs(_detectionOverlayTimer.timeInterval-interval)>.001) {
         [_detectionOverlayTimer invalidate];
         _detectionOverlayTimer=nil;
@@ -937,7 +938,7 @@ static void NeuralM2PairTag(NSData *key,const char *label,uint8_t out[32]) {
     @synchronized(self) { wasDirect=_usingDecodedVideo; }
     if (!available && wasDirect && _wanted) {
         [self stop];
-        _error=@"Flux direct interrompu. Relance la détection pour utiliser ReplayKit.";
+        _error=[NSString stringWithFormat:@"Flux direct interrompu : %@. Reconnecte le stream ou choisis ReplayKit explicitement.",reason];
     }
 }
 - (void)acceptDecodedVideoFrame:(CVPixelBufferRef)buffer videoRect:(CGRect)videoRect sourceTime:(double)sourceTime {
@@ -966,8 +967,28 @@ static void NeuralM2PairTag(NSData *key,const char *label,uint8_t out[32]) {
     NSAssert(NSThread.isMainThread, @"Neural lifecycle must run on main thread");
     [self setTrackingEnabled:NO relative:NO];
     NSURL *url = NeuralCurrentModelURL();
-    if (!url) return NO;
+    if (!url) {
+        _error=@"Importe un modèle Core ML dans Neural Studio.";
+        return NO;
+    }
     return [self startCaptureWithTargetFPS:fps modelURL:url];
+}
+
+- (NSString *)captureError { return _error; }
+
+- (BOOL)startFollowingRelative:(BOOL)relative {
+    NSAssert(NSThread.isMainThread, @"Neural lifecycle must run on main thread");
+    [self setTrackingEnabled:NO relative:NO];
+    BOOL runningReplayKit;
+    @synchronized(self) { runningReplayKit=_state==NeuralRunning && !_usingDecodedVideo; }
+    NSUInteger target=NeuralFollowTargetFPS(_directRequestedForSession,_decodedVideoAvailable,runningReplayKit);
+    if (!target) {
+        _error=[NSString stringWithFormat:@"Suivi direct indisponible : %@. Arrête l’analyse si ReplayKit est actif, puis réessaie. Sinon reconnecte le stream ou désactive le décodeur direct pour utiliser ReplayKit.",_decodedVideoReason?:@"en attente du décodeur"];
+        return NO;
+    }
+    if (![self startDetectionWithTargetFPS:target]) return NO;
+    [self setTrackingEnabled:YES relative:relative];
+    return YES;
 }
 
 - (BOOL)startCaptureWithTargetFPS:(NSUInteger)fps modelURL:(NSURL *)modelURL {
@@ -975,6 +996,7 @@ static void NeuralM2PairTag(NSData *key,const char *label,uint8_t out[32]) {
     fps = fps >= 60 ? 60 : (fps <= 15 ? 15 : 30);
     if (_state == NeuralRunning) {
         if (!_wanted) return NO; // A failed stop must be retried before starting again.
+        _error=nil;
         @synchronized (self) {
             _target = fps;
             _paused = NO;
@@ -1359,7 +1381,8 @@ static void NeuralM2PairTag(NSData *key,const char *label,uint8_t out[32]) {
         NSUInteger effective = NeuralEffectiveFPS(_target);
         NSMutableString *report = [NSMutableString stringWithFormat:
             @"%@ • cible %lu i/s • plafond actuel %lu i/s", status, (unsigned long)_target, (unsigned long)effective];
-        [report appendFormat:@"\nSource : %@ • décodeur : %@",_usingDecodedVideo?@"VideoToolbox direct":@"ReplayKit",_decodedVideoReason?:@"standard"];
+        NSString *source=_wanted?(_usingDecodedVideo?@"VideoToolbox direct":@"ReplayKit"):@"analyse arrêtée";
+        [report appendFormat:@"\nSource : %@ • décodeur : %@",source,_decodedVideoReason?:(_directRequestedForSession?@"direct en attente":@"standard")];
         if (_error) [report appendFormat:@"\nCapture : %@", _error];
         if (_received > 1) {
             [report appendFormat:@"\nCapture %.1f i/s • analysées %.1f i/s\nTraitement moyen %.1f ms • %lu images analysées\nImages écartées : cadence %lu • analyse occupée %lu • formats non gérés %lu",
