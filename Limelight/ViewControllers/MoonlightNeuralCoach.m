@@ -233,6 +233,7 @@ static NeuralOverlayRect NeuralMathRect(CGRect r) {
 @interface NeuralM2Session : NSObject
 @property(nonatomic,copy) NSString *host;
 @property(nonatomic,copy) NSData *key;
+@property(nonatomic) uint8_t triggerKey;
 @property(nonatomic,copy) void (^stateChanged)(BOOL connected,BOOL pressed,double eventTime);
 @property(atomic) BOOL cancelled;
 @property(atomic,copy) NSString *submittedPIN;
@@ -406,14 +407,22 @@ static void NeuralM2PairTag(NSData *key,const char *label,uint8_t out[32]) {
             BOOL verified=NO, previous=NO;
             if (fd>=0) {
                 NSData *key=self.key;
-                uint8_t server[NeuralM2NonceSize], reply[NeuralM2ClientPacketSize], auth[NeuralM2AuthMessageSize];
-                uint8_t mode='S';
+                uint8_t server[NeuralM2NonceSize], reply[NeuralM2KeyClientPacketSize], auth[NeuralM2KeyAuthMessageSize];
+                BOOL custom=self.triggerKey!=2;
+                uint8_t mode=custom?'K':'S';
                 BOOL ok=NeuralM2Transfer(fd,&mode,1,YES,.5,self) && NeuralM2Transfer(fd,server,sizeof(server),NO,1.5,self);
                 if (ok) {
                     arc4random_buf(reply,NeuralM2NonceSize);
-                    NeuralM2AuthMessage(server,reply,auth);
-                    CCHmac(kCCHmacAlgSHA256,key.bytes,key.length,auth,sizeof(auth),reply+NeuralM2NonceSize);
-                    ok=NeuralM2Transfer(fd,reply,sizeof(reply),YES,.5,self);
+                    if (custom) {
+                        reply[NeuralM2NonceSize]=self.triggerKey;
+                        NeuralM2KeyAuthMessage(server,reply,self.triggerKey,auth);
+                        CCHmac(kCCHmacAlgSHA256,key.bytes,key.length,auth,NeuralM2KeyAuthMessageSize,reply+NeuralM2NonceSize+1);
+                        ok=NeuralM2Transfer(fd,reply,NeuralM2KeyClientPacketSize,YES,.5,self);
+                    } else {
+                        NeuralM2AuthMessage(server,reply,auth);
+                        CCHmac(kCCHmacAlgSHA256,key.bytes,key.length,auth,NeuralM2AuthMessageSize,reply+NeuralM2NonceSize);
+                        ok=NeuralM2Transfer(fd,reply,NeuralM2ClientPacketSize,YES,.5,self);
+                    }
                 }
                 uint64_t lastSequence=0;
                 while (ok && !self.cancelled) {
@@ -597,7 +606,7 @@ static void NeuralM2PairTag(NSData *key,const char *label,uint8_t out[32]) {
             coach->_m2Key=key;
             [coach updateM2Bridge];
         }
-        if (completion) completion(success,success?@"M2 PC associé pour cette session.":@"Association interrompue, PIN incorrect ou validation PC expirée. Réessaie.");
+        if (completion) completion(success,success?@"Compagnon PC associé pour cette session.":@"Association interrompue, PIN incorrect ou validation PC expirée. Réessaie.");
     };
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY,0), ^{ [session runPairing]; });
     return YES;
@@ -619,6 +628,36 @@ static void NeuralM2PairTag(NSData *key,const char *label,uint8_t out[32]) {
 }
 - (BOOL)isM2BridgeConfigured { return _m2Host!=nil && _m2Key.length==NeuralM2PairKeySize; }
 - (NSString *)m2BridgeHost { return _m2Host; }
+- (NSUInteger)pcFollowKey {
+    NSInteger stored=[NSUserDefaults.standardUserDefaults integerForKey:@"NeuralPCFollowKey"];
+    return stored>=0 && stored<=255 && NeuralM2ValidTriggerKey((unsigned)stored)?(NSUInteger)stored:2;
+}
++ (NSString *)pcFollowLabelForKey:(NSUInteger)key {
+    switch (key) {
+        case 1:return @"M1 · clic gauche";
+        case 2:return @"M2 · clic droit";
+        case 4:return @"M3 · molette";
+        case 5:return @"M4 · latéral";
+        case 6:return @"M5 · latéral";
+        case 0xa0:return @"Maj gauche";
+        case 0xa1:return @"Maj droite";
+        case 0xa2:return @"Ctrl gauche";
+        case 0xa3:return @"Ctrl droite";
+        case 0xa4:return @"Alt gauche";
+        case 0xa5:return @"Alt droite";
+        default:if (key>=0x70 && key<=0x7b)
+            return [NSString stringWithFormat:@"F%lu",(unsigned long)(key-0x70+1)];
+    }
+    return @"M2 · clic droit";
+}
+- (NSString *)pcFollowKeyLabel { return [MoonlightNeuralCoach pcFollowLabelForKey:[self pcFollowKey]]; }
+- (void)setPCFollowKey:(NSUInteger)key {
+    NSAssert(NSThread.isMainThread,@"Shortcut must be configured on main thread");
+    if (key>255 || !NeuralM2ValidTriggerKey((unsigned)key) || key==[self pcFollowKey]) return;
+    [self stopM2Bridge];
+    [NSUserDefaults.standardUserDefaults setInteger:(NSInteger)key forKey:@"NeuralPCFollowKey"];
+    [self updateM2Bridge];
+}
 - (void)stopM2Bridge {
     _m2Session.cancelled=YES;
     _m2Session=nil;
@@ -636,6 +675,7 @@ static void NeuralM2PairTag(NSData *key,const char *label,uint8_t out[32]) {
     NeuralM2Session *session=[NeuralM2Session new];
     session.host=_m2Host;
     session.key=_m2Key;
+    session.triggerKey=(uint8_t)[self pcFollowKey];
     _m2Session=session;
     __weak MoonlightNeuralCoach *weakSelf=self;
     __weak NeuralM2Session *weakSession=session;
@@ -805,7 +845,7 @@ static void NeuralM2PairTag(NSData *key,const char *label,uint8_t out[32]) {
         status=[status stringByAppendingString:confirmed?@" • suivi":@" • attente"];
     }
     if (_trackingEnabled && [self isM2BridgeConfigured])
-        status=[status stringByAppendingString:_m2Connected?@" • M2 PC":@" • M2 liaison"];
+        status=[status stringByAppendingString:_m2Connected?@" • raccourci PC":@" • liaison PC"];
     BOOL redraw = _detectionOverlay.hidden || _detectionOverlay.observations != observations ||
                   _detectionOverlay.trackedObject!=confirmed || _detectionOverlay.waitingObject!=waiting ||
                   !CGRectEqualToRect(_detectionOverlay.trackedRect,_trackingDisplayRect) ||
@@ -1415,7 +1455,7 @@ static void NeuralM2PairTag(NSData *key,const char *label,uint8_t out[32]) {
             [report appendFormat:@"\nZone : %.0f × %.0f %% du cadre (rectangle bleu).",
                 _detectorROI.size.width*100,_detectorROI.size.height*100];
             [report appendString:_trackingEnabled?(_trackingRelative?@"\nTest caméra relative : seulement pendant le maintien de Suivre.":@"\nTest curseur absolu : seulement pendant le maintien de Suivre."):@"\nMode détection : aucune commande automatique."];
-            if ([self isM2BridgeConfigured]) [report appendFormat:@"\nM2 PC : %@ (%@).",_m2Host,_m2Connected?@"connecté":@"en attente"];
+            if ([self isM2BridgeConfigured]) [report appendFormat:@"\nRaccourci PC : %@ · %@ (%@).", [self pcFollowKeyLabel],_m2Host,_m2Connected?@"connecté":@"en attente"];
         } else [report appendString:@"\nIA locale pré-entraînée (similarité visuelle). Aucun score de visée ni commande automatique."];
         return report;
     }

@@ -1,5 +1,6 @@
 # Private-LAN companion for your own Moonlight session. No input injection,
-# hooks, mouse movement, keyboard capture, driver installation or port mapping.
+# hooks, mouse movement, text-key capture, driver installation or port mapping.
+# One explicitly selected non-text shortcut is polled only in an authenticated session.
 [CmdletBinding()]
 param([string]$BindAddress)
 $ErrorActionPreference = 'Stop'
@@ -28,9 +29,31 @@ using System.Text;
 public static class NeuralM2Host {
     [DllImport("user32.dll")]
     private static extern short GetAsyncKeyState(int key);
-    public static bool RightDown() {
-        // High bit only; read state without suppressing or injecting input.
-        return (GetAsyncKeyState(0x02) & 0x8000) != 0;
+    public static bool ValidTriggerKey(int key) {
+        return key==1 || key==2 || key==4 || key==5 || key==6 ||
+               (key>=0x70 && key<=0x7b) || (key>=0xa0 && key<=0xa5);
+    }
+    public static string TriggerName(int key) {
+        switch (key) {
+            case 1:return "M1";
+            case 2:return "M2";
+            case 4:return "M3";
+            case 5:return "M4";
+            case 6:return "M5";
+            case 0xa0:return "Left Shift";
+            case 0xa1:return "Right Shift";
+            case 0xa2:return "Left Ctrl";
+            case 0xa3:return "Right Ctrl";
+            case 0xa4:return "Left Alt";
+            case 0xa5:return "Right Alt";
+            default:if (key>=0x70 && key<=0x7b) return "F"+(key-0x70+1);
+                throw new IOException("Unsupported shortcut.");
+        }
+    }
+    public static bool TriggerDown(int key) {
+        // High bit only; never enumerate keys, capture typed text or suppress input.
+        if (!ValidTriggerKey(key)) throw new IOException("Unsupported shortcut.");
+        return (GetAsyncKeyState(key) & 0x8000) != 0;
     }
     public static byte[] RandomBytes(int count) {
         byte[] result = new byte[count];
@@ -128,20 +151,23 @@ public static class NeuralM2Host {
         if (!Equal(ReadExact(stream,32),Tag(key,ASCII("M2PAIRACK1"))))
             throw new IOException("iPhone did not acknowledge pairing.");
     }
-    public static byte[] Authenticate(NetworkStream stream,byte[] key) {
+    public sealed class StateSession {
+        public byte[] Nonces;
+        public int TriggerKey;
+    }
+    public static StateSession Authenticate(NetworkStream stream,byte[] key,bool custom) {
         byte[] server=RandomBytes(16);
         stream.Write(server,0,server.Length);
-        byte[] reply=ReadExact(stream,48);
+        byte[] reply=ReadExact(stream,custom?49:48);
         byte[] nonces=new byte[32];
         Buffer.BlockCopy(server,0,nonces,0,16);
         Buffer.BlockCopy(reply,0,nonces,16,16);
-        byte[] message=new byte[36];
-        message[0]=77; message[1]=50; message[2]=67; message[3]=49; // M2C1
-        Buffer.BlockCopy(nonces,0,message,4,32);
+        int trigger=custom?reply[16]:2;
+        byte[] message=custom?Join(ASCII("M2K1"),nonces,new byte[]{(byte)trigger}):Join(ASCII("M2C1"),nonces);
         byte[] provided=new byte[32];
-        Buffer.BlockCopy(reply,16,provided,0,32);
-        if (!Equal(Tag(key,message),provided)) throw new IOException("Pairing failed.");
-        return nonces;
+        Buffer.BlockCopy(reply,custom?17:16,provided,0,32);
+        if (!Equal(Tag(key,message),provided) || !ValidTriggerKey(trigger)) throw new IOException("Authentication failed or unsupported shortcut.");
+        return new StateSession { Nonces=nonces,TriggerKey=trigger };
     }
     public static void SendState(NetworkStream stream,byte[] key,byte[] nonces,long sequence,bool pressed) {
         byte[] packet=new byte[41];
@@ -162,11 +188,12 @@ $key=$null
 $listener=[Net.Sockets.TcpListener]::new($address,48090)
 try {
     $listener.Start(1)
-    Write-Host "Moonlight Neural M2 PC - private LAN only"
+    Write-Host "Moonlight Neural PC shortcut V0.13 - private LAN only"
     Write-Host "PC IPv4 : $BindAddress"
     Write-Host "Enter this IP on your iPhone to request pairing; a four-digit PIN will appear here."
     Write-Host "Keep this window open; Ctrl+C stops the companion."
-    Write-Host "Only M2 state is read; normal Windows input is unchanged."
+    Write-Host "Only the selected mouse/function/modifier key state is read during follow; no text keys."
+    Write-Host "Normal Windows input is unchanged."
     while ($true) {
         if (-not $listener.Pending()) { Start-Sleep -Milliseconds 50; continue }
         $client=$listener.AcceptTcpClient()
@@ -183,7 +210,7 @@ try {
                 Write-Host "PIN : $($pair.Pin)"
                 Write-Host "Enter this PIN on your iPhone within 60 seconds."
                 [NeuralM2Host]::VerifyPairClient($stream,$pair.Key)
-                Write-Host "Only if YOUR iPhone says PIN correct: press Y to confirm, N to refuse (55 seconds)."
+                Write-Host "Only if YOUR iPhone says PIN correct: press Y to approve its access to one selected mouse/function/modifier key state during follow, or N to refuse (55 seconds)."
                 $approved=$false
                 $approvalClock=[Diagnostics.Stopwatch]::StartNew()
                 while ($approvalClock.ElapsedMilliseconds -lt 55000) {
@@ -206,20 +233,20 @@ try {
                 Write-Host "iPhone paired. Keep this window open."
                 continue
             }
-            if ($mode -ne 83 -or $null -eq $key) { throw 'Pairing required.' }
-            $session=[NeuralM2Host]::Authenticate($stream,$key)
-            Write-Host "iPhone authenticated."
+            if (($mode -ne 83 -and $mode -ne 75) -or $null -eq $key) { throw 'Pairing required.' }
+            $session=[NeuralM2Host]::Authenticate($stream,$key,($mode -eq 75))
+            Write-Host "iPhone authenticated. Follow shortcut: $([NeuralM2Host]::TriggerName($session.TriggerKey))"
             [long]$sequence=0
             $previous=-1
             $clock=[Diagnostics.Stopwatch]::StartNew()
             [long]$lastSent=-50
             while ($true) {
-                $pressed=[NeuralM2Host]::RightDown()
+                $pressed=[NeuralM2Host]::TriggerDown($session.TriggerKey)
                 $state=[int]$pressed
                 $now=$clock.ElapsedMilliseconds
                 if ($state -ne $previous -or $now-$lastSent -ge 50) {
                     $sequence++
-                    [NeuralM2Host]::SendState($stream,$key,$session,$sequence,$pressed)
+                    [NeuralM2Host]::SendState($stream,$key,$session.Nonces,$sequence,$pressed)
                     $previous=$state
                     $lastSent=$now
                 }

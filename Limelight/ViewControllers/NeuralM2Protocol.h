@@ -7,13 +7,16 @@
 #include <string.h>
 
 // The companion is opt-in, private IPv4 only. Fixed-size binary protocol:
-// P: committed ephemeral P-256 pairing; S: authenticated state connection.
+// P: committed ephemeral P-256 pairing; S: legacy M2 state; K: selected shortcut.
+// K uses nonce + one virtual-key byte + tag; key is included in M2K1 authentication.
+// No text keys or keyboard event streams are supported.
 // State connection: server nonce (16), client nonce (16) + auth tag (32), then signed states
 // (8-byte network-order sequence + 1-byte M2 state + 32-byte HMAC-SHA256).
 enum { NeuralM2Port=48090, NeuralM2NonceSize=16, NeuralM2TagSize=32,
        NeuralM2AuthMessageSize=36, NeuralM2StateMessageSize=45,
        NeuralM2ClientPacketSize=48, NeuralM2StatePacketSize=41,
-       NeuralM2PairRevealSize=81, NeuralM2PairKeySize=32 };
+       NeuralM2PairRevealSize=81, NeuralM2PairKeySize=32,
+       NeuralM2KeyAuthMessageSize=37, NeuralM2KeyClientPacketSize=49 };
 
 static inline bool NeuralM2PrivateIPv4(uint32_t address) {
     return (address>>24)==10 || (address>>20)==0xac1 || (address>>16)==0xc0a8;
@@ -34,6 +37,19 @@ static inline void NeuralM2AuthMessage(const uint8_t server[16],const uint8_t cl
     memcpy(out,"M2C1",4);
     memcpy(out+4,server,16);
     memcpy(out+20,client,16);
+}
+// Allow only mouse buttons, function keys, and left/right modifiers.
+/// 0x03 is VK_CANCEL, not the middle mouse button.
+static inline bool NeuralM2ValidTriggerKey(unsigned key) {
+    return key==1 || key==2 || key==4 || key==5 || key==6 ||
+           (key>=0x70 && key<=0x7b) || (key>=0xa0 && key<=0xa5);
+}
+static inline void NeuralM2KeyAuthMessage(const uint8_t server[16],const uint8_t client[16],
+                                          uint8_t key,uint8_t out[NeuralM2KeyAuthMessageSize]) {
+    memcpy(out,"M2K1",4);
+    memcpy(out+4,server,16);
+    memcpy(out+20,client,16);
+    out[36]=key;
 }
 static inline void NeuralM2StateMessage(const uint8_t server[16],const uint8_t client[16],
                                         const uint8_t state[9],uint8_t out[NeuralM2StateMessageSize]) {

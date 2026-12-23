@@ -34,6 +34,10 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)clearM2Bridge;
 - (BOOL)isM2BridgeConfigured;
 - (nullable NSString *)m2BridgeHost;
+- (NSUInteger)pcFollowKey;
+- (NSString *)pcFollowKeyLabel;
+- (void)setPCFollowKey:(NSUInteger)key;
++ (NSString *)pcFollowLabelForKey:(NSUInteger)key;
 - (void)stop;
 - (void)setPaused:(BOOL)paused;
 - (NSString *)report;

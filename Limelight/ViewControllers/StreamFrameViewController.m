@@ -334,7 +334,7 @@ typedef NS_ENUM(NSInteger, TouchMenuPage) {
     if (self.page==TouchMenuNeural) {
         BOOL preview=[self.neuralCoach isPreviewEnabled];
         return @[
-            [self group:@"Détection Core ML · V0.12" rows:@[
+            [self group:@"Détection Core ML · V0.13" rows:@[
                 [self item:@"neuralDetect30" title:@"Activer la détection · 30 i/s" detail:@"Utilise le modèle importé dans Neural Studio. Rectangles et mesures en direct, sans envoyer de commandes au PC." kind:@"link"],
                 [self item:@"neuralDetect15" title:@"Activer la détection · 15 i/s" detail:@"Mode de test à charge réduite. Cadence réelle variable." kind:@"link"],
                 [self item:@"neuralDetect60" title:@"Détection expérimentale · 60 i/s" detail:@"Affichage des objets uniquement. Mesure la cadence maximale sans changer les contrôles." kind:@"link"]]],
@@ -352,14 +352,15 @@ typedef NS_ENUM(NSInteger, TouchMenuPage) {
                 [self slider:@"NeuralRelativeMaxStep" title:@"Déplacement maximal" detail:@"Limite par image et par axe. Commence à 16, puis augmente progressivement." min:1 max:NeuralRelativeMaxStepLimit step:1 fallback:16 unit:@" unités"],
                 [self slider:@"NeuralRelativeGain" title:@"Réactivité" detail:@"Augmente la correction pour un même écart. Garde la limite de déplacement." min:100 max:400 step:25 fallback:200 unit:@" %"],
                 [self slider:@"NeuralRelativeSmoothing" title:@"Lissage" detail:@"Plus élevé = mouvement plus progressif, mais plus lent à réagir." min:0 max:90 step:5 fallback:50 unit:@" %"]]],
-            [self group:@"Souris physique du PC · réseau local" rows:@[
-                [self item:@"neuralM2Pair" title:@"Configurer M2 PC" detail:[self.neuralCoach isM2BridgeConfigured]?[NSString stringWithFormat:@"Hôte %@ configuré pour cette session. Le compagnon se connecte uniquement en mode suivi.",[self.neuralCoach m2BridgeHost]]:@"Lance le compagnon Windows, saisis son IP puis le PIN à quatre chiffres et valide sur le PC. Le clic droit Windows reste normal." kind:@"link"],
-                [self item:@"neuralM2Clear" title:@"Déconnecter M2 PC" detail:@"Désactive la liaison et oublie la clé de cette session." kind:@"link"]]],
+            [self group:@"Raccourci de suivi PC · réseau local" rows:@[
+                [self item:@"neuralM2Pair" title:@"Associer le PC" detail:[self.neuralCoach isM2BridgeConfigured]?[NSString stringWithFormat:@"Hôte %@ configuré pour cette session. Le compagnon se connecte uniquement en mode suivi.",[self.neuralCoach m2BridgeHost]]:@"Lance le compagnon Windows, saisis son IP puis le PIN à quatre chiffres et valide sur le PC. La touche Windows reste normale." kind:@"link"],
+                [self item:@"neuralPCKey" title:@"Touche Suivre" detail:[NSString stringWithFormat:@"%@ · maintenir pour suivre, relâcher pour arrêter. Nécessite le compagnon V0.13 pour une autre touche que M2.",[self.neuralCoach pcFollowKeyLabel]] kind:@"link"],
+                [self item:@"neuralM2Clear" title:@"Déconnecter le PC" detail:@"Désactive la liaison et oublie la clé de cette session." kind:@"link"]]],
             [self group:@"Analyse locale" rows:@[
                 [self item:@"neural30" title:@"Démarrer / passer à 30 i/s" detail:@"Mode recommandé. Capture de l’écran de Moonlight après autorisation iOS." kind:@"link"],
                 [self item:@"neural60" title:@"Démarrer / passer à 60 i/s" detail:@"Mode performance expérimental. Cadence réelle variable." kind:@"link"],
                 [self item:@"neuralStop" title:@"Arrêter l’analyse et la détection" detail:@"Libère la capture. Aucun enregistrement ni envoi de vidéo." kind:@"danger"]]],
-            [self group:@"Diagnostic" rows:@[[self item:@"neuralReport" title:@"Mesures de la session · V0.12" detail:[self.neuralCoach report] kind:@"info"]]],
+            [self group:@"Diagnostic" rows:@[[self item:@"neuralReport" title:@"Mesures de la session · V0.13" detail:[self.neuralCoach report] kind:@"info"]]],
             [self group:@"Aperçu local" rows:@[
                 [self item:@"neuralPreviewToggle" title:preview?@"Désactiver l’aperçu":@"Activer l’aperçu" detail:@"Une miniature en niveaux de gris en mémoire, sans sauvegarde. Désactivée par défaut." kind:@"link"],
                 [self item:@"neuralPreviewImage" title:@"Dernière image analysée" detail:preview?@"Après activation, reprends le jeu quelques secondes puis reviens ici. L’image est figée pendant le menu.":@"Active l’aperçu pour vérifier le contenu effectivement capturé." kind:@"info"]]]
@@ -716,8 +717,47 @@ typedef NS_ENUM(NSInteger, TouchMenuPage) {
     // Refresh dependent ADS defaults only after the gesture has finished.
     if (self.page==TouchMenuAim) [self reloadPage];
 }
+- (void)chooseNeuralPCKeyFrom:(NSArray<NSNumber *> *)keys title:(NSString *)title {
+    UIAlertController *dialog=[UIAlertController alertControllerWithTitle:title
+        message:@"La touche choisie reste active normalement sur Windows. Le suivi s'arrête dès le relâchement."
+        preferredStyle:UIAlertControllerStyleAlert];
+    __weak TouchStreamSettingsController *weakSelf=self;
+    for (NSNumber *number in keys) {
+        NSUInteger key=number.unsignedIntegerValue;
+        NSString *label=[MoonlightNeuralCoach pcFollowLabelForKey:key];
+        if (key==[self.neuralCoach pcFollowKey]) label=[label stringByAppendingString:@" ✓"];
+        [dialog addAction:[UIAlertAction actionWithTitle:label style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+            [weakSelf.neuralCoach setPCFollowKey:key];
+            [weakSelf reloadPage];
+        }]];
+    }
+    [dialog addAction:[UIAlertAction actionWithTitle:@"Annuler" style:UIAlertActionStyleCancel handler:nil]];
+    [self presentViewController:dialog animated:YES completion:nil];
+}
+- (void)chooseNeuralPCKey {
+    UIAlertController *dialog=[UIAlertController alertControllerWithTitle:@"Touche Suivre"
+        message:@"Sélectionne un bouton physique du PC. Seul son état est transmis pendant le suivi."
+        preferredStyle:UIAlertControllerStyleAlert];
+    __weak TouchStreamSettingsController *weakSelf=self;
+    NSArray *groups=@[
+        @[@"Souris",@[@1,@2,@4,@5,@6]],
+        @[@"Touches F1 à F6",@[@0x70,@0x71,@0x72,@0x73,@0x74,@0x75]],
+        @[@"Touches F7 à F12",@[@0x76,@0x77,@0x78,@0x79,@0x7a,@0x7b]],
+        @[@"Maj, Ctrl, Alt",@[@0xa0,@0xa1,@0xa2,@0xa3,@0xa4,@0xa5]]];
+    for (NSArray *group in groups) {
+        [dialog addAction:[UIAlertAction actionWithTitle:group[0] style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(.35*NSEC_PER_SEC)),dispatch_get_main_queue(), ^{
+                TouchStreamSettingsController *controller=weakSelf;
+                if (controller.view.window && !controller.presentedViewController)
+                    [controller chooseNeuralPCKeyFrom:group[1] title:group[0]];
+            });
+        }]];
+    }
+    [dialog addAction:[UIAlertAction actionWithTitle:@"Annuler" style:UIAlertActionStyleCancel handler:nil]];
+    [self presentViewController:dialog animated:YES completion:nil];
+}
 - (void)configureNeuralM2Bridge {
-    UIAlertController *dialog=[UIAlertController alertControllerWithTitle:@"M2 PC"
+    UIAlertController *dialog=[UIAlertController alertControllerWithTitle:@"Associer le PC"
         message:@"Lance le nouveau compagnon Windows. Saisis son IPv4 privée pour faire apparaître le PIN sur le PC." preferredStyle:UIAlertControllerStyleAlert];
     [dialog addTextFieldWithConfigurationHandler:^(UITextField *field) {
         field.placeholder=@"192.168.x.x";
@@ -758,7 +798,7 @@ typedef NS_ENUM(NSInteger, TouchMenuPage) {
                 TouchStreamSettingsController *c=weakSelf;
                 if (finished) return;
                 if (!c.view.window || c.presentedViewController) { [c.neuralCoach cancelM2Pairing]; return; }
-                UIAlertController *pin=[UIAlertController alertControllerWithTitle:@"PIN M2 PC"
+                UIAlertController *pin=[UIAlertController alertControllerWithTitle:@"PIN du PC"
                     message:@"Saisis les quatre chiffres qui viennent de s’afficher sur TON PC." preferredStyle:UIAlertControllerStyleAlert];
                 [pin addTextFieldWithConfigurationHandler:^(UITextField *field) {
                     field.placeholder=@"0000";
@@ -802,6 +842,7 @@ typedef NS_ENUM(NSInteger, TouchMenuPage) {
     else if ([key isEqualToString:@"buttons"]) [self openPage:TouchMenuButtons];
     else if ([key isEqualToString:@"profiles"]) [self openPage:TouchMenuProfiles];
     else if ([key isEqualToString:@"neural"]) [self openPage:TouchMenuNeural];
+    else if ([key isEqualToString:@"neuralPCKey"]) [self chooseNeuralPCKey];
     else if ([key isEqualToString:@"neuralM2Pair"]) [self configureNeuralM2Bridge];
     else if ([key isEqualToString:@"neuralM2Clear"]) {
         [self.neuralCoach clearM2Bridge];

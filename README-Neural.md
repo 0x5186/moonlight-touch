@@ -1,4 +1,9 @@
-# Moonlight Neural — prototype 0.12 (iOS)
+# Moonlight Neural — prototype 0.13 (iOS)
+
+## New in 0.13: configurable PC follow shortcut
+For your own desktop or personal 3D demo, **Moonlight Neural → Raccourci de suivi PC → Touche Suivre** lets you select M1–M5, F1–F12, or left/right Shift, Ctrl, Alt. M2 remains the default; the choice is stored locally, not the pairing key. The on-screen Suivre button still works. Hold the selected PC key to follow, release to stop; Windows receives the original input normally. Switching the binding cancels the previous bridge hold and requires an observed released state before a new hold can begin.
+
+**Update the Windows companion and the IPA.** Stop the earlier script, launch the V0.13 script on your own private LAN, associate again with the four-digit comparison PIN and approve on your PC. The companion displays the requested shortcut on each authenticated connection. The old M2-only state protocol is retained for M2; other bindings need V0.13. An authenticated K handshake signs the selected virtual key along with both fresh nonces. Only one selected non-text key state is polled, during explicit following; no letter/digit selection, key history, keyboard hook or input override. Key state traffic is authenticated, not encrypted. Read-only detection and the video pipeline are unchanged. Test the actual iPhone/Windows session, release, disconnect, switch binding while held, and the tactile button before relying on it.
 
 ## New in 0.12: direct-video follow and explicit source diagnostics
 
@@ -26,7 +31,7 @@ The relative mode now has a configurable maximum of 1–80 motion counts per axi
 
 **Update both the iOS app and the Windows script.** The previous 32-hex-character bridge protocol is not compatible with this version.
 
-## Optional PC M2 companion on a private LAN
+## Optional PC M2 companion on a private LAN (historical V0.10 instructions; see V0.13 above)
 
 This companion is for your own remote desktop or personal demo, not an input override. A mouse plugged into Windows continues to click and move normally. The helper reads only the current physical right-button state via Windows GetAsyncKeyState (high bit; Windows reports the button state rather than a unique hardware device). It sends no synthetic clicks, installs no drivers or hooks, and does not redirect motion or read keyboard input.
 
