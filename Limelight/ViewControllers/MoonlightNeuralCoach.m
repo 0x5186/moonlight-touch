@@ -2,6 +2,15 @@
 #import "NeuralCadence.h"
 #import "NeuralModelAccess.h"
 #import "NeuralOverlayMath.h"
+#import "NeuralM2Protocol.h"
+#import <CommonCrypto/CommonHMAC.h>
+#include <arpa/inet.h>
+#include <sys/socket.h>
+#include <netinet/tcp.h>
+#include <poll.h>
+#include <fcntl.h>
+#include <unistd.h>
+#include <errno.h>
 #import <ImageIO/ImageIO.h>
 #import <CoreImage/CoreImage.h>
 #import <UIKit/UIKit.h>
@@ -215,10 +224,127 @@ static NeuralOverlayRect NeuralMathRect(CGRect r) {
 }
 @end
 
+// One outbound private-LAN connection. All socket operations run on a worker;
+// the only main-thread events are verified M2 transitions and disconnects.
+@interface NeuralM2Session : NSObject
+@property(nonatomic,copy) NSString *host;
+@property(nonatomic,copy) NSData *key;
+@property(nonatomic,copy) void (^stateChanged)(BOOL connected,BOOL pressed,double eventTime);
+@property(atomic) BOOL cancelled;
+- (void)run;
+@end
+
+static BOOL NeuralM2WaitFD(int fd,short events,double deadline,NeuralM2Session *session) {
+    while (!session.cancelled) {
+        double remaining=deadline-CACurrentMediaTime();
+        if (remaining<=0) return NO;
+        struct pollfd descriptor={.fd=fd,.events=events,.revents=0};
+        int r=poll(&descriptor,1,(int)MIN(100.0,ceil(remaining*1000)));
+        if (r<0 && errno==EINTR) continue;
+        if (r<=0) { if (r==0) continue; return NO; }
+        if (descriptor.revents&(POLLERR|POLLHUP|POLLNVAL)) return NO;
+        if (descriptor.revents&events) return YES;
+    }
+    return NO;
+}
+static BOOL NeuralM2Transfer(int fd,void *buffer,size_t length,BOOL sending,double timeout,NeuralM2Session *session) {
+    double deadline=CACurrentMediaTime()+timeout;
+    size_t offset=0;
+    while (offset<length && !session.cancelled) {
+        if (!NeuralM2WaitFD(fd,sending?POLLOUT:POLLIN,deadline,session)) return NO;
+        ssize_t n=sending?send(fd,(uint8_t *)buffer+offset,length-offset,0):
+                          recv(fd,(uint8_t *)buffer+offset,length-offset,0);
+        if (n<0 && (errno==EINTR || errno==EAGAIN || errno==EWOULDBLOCK)) continue;
+        if (n<=0) return NO;
+        offset+=(size_t)n;
+    }
+    return offset==length && !session.cancelled;
+}
+static int NeuralM2Connect(NeuralM2Session *session) {
+    struct sockaddr_in address={0};
+    address.sin_len=sizeof(address);
+    address.sin_family=AF_INET;
+    address.sin_port=htons(NeuralM2Port);
+    if (inet_pton(AF_INET,session.host.UTF8String,&address.sin_addr)!=1 ||
+        !NeuralM2PrivateIPv4(ntohl(address.sin_addr.s_addr))) return -1;
+    int fd=socket(AF_INET,SOCK_STREAM,IPPROTO_TCP);
+    if (fd<0) return -1;
+    int flags=fcntl(fd,F_GETFL,0), one=1;
+    if (flags<0 || fcntl(fd,F_SETFL,flags|O_NONBLOCK)<0 ||
+        setsockopt(fd,SOL_SOCKET,SO_NOSIGPIPE,&one,sizeof(one))<0) {
+        close(fd); return -1;
+    }
+    setsockopt(fd,IPPROTO_TCP,TCP_NODELAY,&one,sizeof(one));
+    int r=connect(fd,(struct sockaddr *)&address,sizeof(address));
+    if (r<0) {
+        if (errno!=EINPROGRESS || !NeuralM2WaitFD(fd,POLLOUT,CACurrentMediaTime()+1.0,session)) {
+            close(fd); return -1;
+        }
+        int error=0; socklen_t len=sizeof(error);
+        if (getsockopt(fd,SOL_SOCKET,SO_ERROR,&error,&len)<0 || error) {
+            close(fd); return -1;
+        }
+    }
+    return fd;
+}
+
+@implementation NeuralM2Session
+- (void)publishConnected:(BOOL)connected pressed:(BOOL)pressed {
+    double time=CACurrentMediaTime();
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (!self.cancelled && self.stateChanged) self.stateChanged(connected,pressed,time);
+    });
+}
+- (void)run {
+    while (!self.cancelled) {
+        @autoreleasepool {
+            int fd=NeuralM2Connect(self);
+            BOOL verified=NO, previous=NO;
+            if (fd>=0) {
+                NSData *key=self.key;
+                uint8_t server[NeuralM2NonceSize], reply[NeuralM2ClientPacketSize], auth[NeuralM2AuthMessageSize];
+                BOOL ok=NeuralM2Transfer(fd,server,sizeof(server),NO,1.5,self);
+                if (ok) {
+                    arc4random_buf(reply,NeuralM2NonceSize);
+                    NeuralM2AuthMessage(server,reply,auth);
+                    CCHmac(kCCHmacAlgSHA256,key.bytes,key.length,auth,sizeof(auth),reply+NeuralM2NonceSize);
+                    ok=NeuralM2Transfer(fd,reply,sizeof(reply),YES,.5,self);
+                }
+                uint64_t lastSequence=0;
+                while (ok && !self.cancelled) {
+                    uint8_t packet[NeuralM2StatePacketSize], message[NeuralM2StateMessageSize], expected[NeuralM2TagSize];
+                    // Missing heartbeat is a disconnect, never a latched hold.
+                    if (!NeuralM2Transfer(fd,packet,sizeof(packet),NO,.35,self)) break;
+                    NeuralM2StateMessage(server,reply,packet,message);
+                    CCHmac(kCCHmacAlgSHA256,key.bytes,key.length,message,sizeof(message),expected);
+                    uint64_t sequence=0; bool held=false;
+                    if (!NeuralM2TagEqual(expected,packet+9,sizeof(expected)) ||
+                        !NeuralM2ParseState(packet,lastSequence,&sequence,&held)) break;
+                    lastSequence=sequence;
+                    if (!verified || previous!=(BOOL)held) {
+                        [self publishConnected:YES pressed:(BOOL)held];
+                        previous=(BOOL)held;
+                    }
+                    verified=YES;
+                }
+                close(fd);
+            }
+            if (verified) [self publishConnected:NO pressed:NO];
+        }
+        // Throttle reconnections; cancellation is checked throughout the wait.
+        for (int i=0;i<10 && !self.cancelled;i++) [NSThread sleepForTimeInterval:.1];
+    }
+}
+@end
+
 @interface MoonlightNeuralCoach ()
 - (BOOL)startCaptureWithTargetFPS:(NSUInteger)fps modelURL:(NSURL *)modelURL;
 - (void)refreshDetectionOverlay;
 - (void)updateDetectionOverlayTimer;
+- (void)updateM2Bridge;
+- (void)stopM2Bridge;
+- (void)trackingReleased;
+- (BOOL)beginTrackingWithM2:(BOOL)m2;
 @end
 
 @implementation MoonlightNeuralCoach {
@@ -237,6 +363,12 @@ static NeuralOverlayRect NeuralMathRect(CGRect r) {
     NeuralDetectedObject *_lockedObject;
     NeuralTrackContinuity _trackingContinuity;
     CGRect _trackingDisplayRect;
+    // Main-thread bridge configuration and exclusive hold ownership.
+    NSString *_m2Host;
+    NSData *_m2Key;
+    NeuralM2Session *_m2Session;
+    BOOL _m2Connected, _trackingOwnerM2;
+    NeuralM2Trigger _m2Trigger;
     // Protected by @synchronized(self): capture gates and statistics.
     BOOL _accepting, _paused, _busy, _hasPrevious;
     NSUInteger _generation, _target, _received, _processed, _busyDrops, _unsupported, _ocrCount, _ocrRuns;
@@ -302,7 +434,7 @@ static NeuralOverlayRect NeuralMathRect(CGRect r) {
     _trackingButton.accessibilityHint=@"Maintenir pour suivre un objet du bureau distant";
     _trackingButton.hidden=YES;
     [_trackingButton addTarget:self action:@selector(trackingPressed) forControlEvents:UIControlEventTouchDown];
-    [_trackingButton addTarget:self action:@selector(trackingReleased) forControlEvents:UIControlEventTouchUpInside|UIControlEventTouchUpOutside|UIControlEventTouchCancel];
+    [_trackingButton addTarget:self action:@selector(trackingTouchReleased) forControlEvents:UIControlEventTouchUpInside|UIControlEventTouchUpOutside|UIControlEventTouchCancel];
     [view addSubview:_trackingButton];
     [NSLayoutConstraint activateConstraints:@[
         [_trackingButton.topAnchor constraintEqualToAnchor:view.safeAreaLayoutGuide.topAnchor constant:8],
@@ -319,16 +451,78 @@ static NeuralOverlayRect NeuralMathRect(CGRect r) {
 }
 - (void)setTrackingEnabled:(BOOL)enabled relative:(BOOL)relative {
     NSAssert(NSThread.isMainThread,@"Tracking must be configured on main thread");
+    [self stopM2Bridge];
     [self trackingReleased];
     _trackingEnabled=enabled;
     _trackingRelative=enabled && relative;
     _trackingButton.accessibilityHint=_trackingRelative?@"Maintenir pour suivre un objet dans la démo 3D plein écran":@"Maintenir pour suivre un objet du bureau distant";
     [self updateDetectionOverlayTimer];
 }
-- (void)trackingPressed {
-    if (!_trackingEnabled || !_wanted || _state!=NeuralRunning || !_cursorHandler ||
-        UIApplication.sharedApplication.applicationState!=UIApplicationStateActive) return;
-    @synchronized (self) { if (_paused || !_accepting) return; }
+- (BOOL)configureM2BridgeHost:(NSString *)host key:(NSString *)key {
+    NSAssert(NSThread.isMainThread,@"Pairing must be configured on main thread");
+    host=[host stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    key=[key stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    if (!host.length || !key.length) return NO;
+    struct in_addr address;
+    uint8_t decoded[16];
+    if (inet_pton(AF_INET,host.UTF8String,&address)!=1 ||
+        !NeuralM2PrivateIPv4(ntohl(address.s_addr)) || !NeuralM2ParseKey(key.UTF8String,decoded)) return NO;
+    [self stopM2Bridge];
+    _m2Host=[host copy];
+    _m2Key=[NSData dataWithBytes:decoded length:sizeof(decoded)];
+    memset(decoded,0,sizeof(decoded));
+    [self updateM2Bridge];
+    return YES;
+}
+- (void)clearM2Bridge {
+    NSAssert(NSThread.isMainThread,@"Pairing must be cleared on main thread");
+    [self stopM2Bridge];
+    _m2Host=nil;
+    _m2Key=nil;
+}
+- (BOOL)isM2BridgeConfigured { return _m2Host!=nil && _m2Key.length==16; }
+- (NSString *)m2BridgeHost { return _m2Host; }
+- (void)stopM2Bridge {
+    _m2Session.cancelled=YES;
+    _m2Session=nil;
+    _m2Connected=NO;
+    _m2Trigger=(NeuralM2Trigger){0};
+    if (_trackingOwnerM2) [self trackingReleased];
+}
+- (void)updateM2Bridge {
+    NSAssert(NSThread.isMainThread,@"Bridge lifecycle must run on main thread");
+    BOOL allowed=[self isM2BridgeConfigured] && _trackingEnabled &&
+        _wanted && _state==NeuralRunning && UIApplication.sharedApplication.applicationState==UIApplicationStateActive;
+    @synchronized (self) { allowed=allowed && _accepting && !_paused; }
+    if (!allowed) { [self stopM2Bridge]; return; }
+    if (_m2Session) return;
+    NeuralM2Session *session=[NeuralM2Session new];
+    session.host=_m2Host;
+    session.key=_m2Key;
+    _m2Session=session;
+    __weak MoonlightNeuralCoach *weakSelf=self;
+    __weak NeuralM2Session *weakSession=session;
+    session.stateChanged=^(BOOL connected,BOOL pressed,double eventTime) {
+        MoonlightNeuralCoach *coach=weakSelf;
+        NeuralM2Session *active=weakSession;
+        if (!coach || !active || coach->_m2Session!=active) return;
+        coach->_m2Connected=connected;
+        NeuralM2Action action=NeuralM2TriggerUpdate(&coach->_m2Trigger,connected,pressed);
+        if (!connected || action==NeuralM2End) {
+            if (coach->_trackingOwnerM2) [coach trackingReleased];
+        } else if (action==NeuralM2Begin && CACurrentMediaTime()-eventTime<=.3) {
+            [coach beginTrackingWithM2:YES];
+        }
+    };
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY,0), ^{ [session run]; });
+}
+- (void)trackingPressed { [self beginTrackingWithM2:NO]; }
+- (void)trackingTouchReleased { if (!_trackingOwnerM2) [self trackingReleased]; }
+- (BOOL)beginTrackingWithM2:(BOOL)m2 {
+    if (_trackingHeld || !_trackingEnabled || !_wanted || _state!=NeuralRunning || !_cursorHandler ||
+        UIApplication.sharedApplication.applicationState!=UIApplicationStateActive) return NO;
+    @synchronized (self) { if (_paused || !_accepting) return NO; }
+    _trackingOwnerM2=m2;
     _trackingHeld=YES;
     _trackingLost=NO;
     _trackingStart=CACurrentMediaTime();
@@ -338,8 +532,10 @@ static NeuralOverlayRect NeuralMathRect(CGRect r) {
     _trackingDisplayRect=CGRectZero;
     [_trackingButton setTitle:@"Attente" forState:UIControlStateNormal];
     _trackingButton.backgroundColor=[UIColor colorWithRed:.12 green:.43 blue:.75 alpha:.93];
+    return YES;
 }
 - (void)trackingReleased {
+    _trackingOwnerM2=NO;
     _trackingHeld=NO;
     _trackingLost=NO;
     _lockedObject=nil;
@@ -469,6 +665,8 @@ static NeuralOverlayRect NeuralMathRect(CGRect r) {
     if (_trackingHeld && !_trackingLost) {
         status=[status stringByAppendingString:confirmed?@" • suivi":@" • attente"];
     }
+    if (_trackingEnabled && [self isM2BridgeConfigured])
+        status=[status stringByAppendingString:_m2Connected?@" • M2 PC":@" • M2 liaison"];
     BOOL redraw = _detectionOverlay.hidden || _detectionOverlay.observations != observations ||
                   _detectionOverlay.trackedObject!=confirmed || _detectionOverlay.waitingObject!=waiting ||
                   !CGRectEqualToRect(_detectionOverlay.trackedRect,_trackingDisplayRect) ||
@@ -490,6 +688,7 @@ static NeuralOverlayRect NeuralMathRect(CGRect r) {
 
 - (void)updateDetectionOverlayTimer {
     NSAssert(NSThread.isMainThread, @"Overlay lifecycle must run on main thread");
+    [self updateM2Bridge];
     BOOL shouldRun;
     @synchronized (self) {
         shouldRun = _detectionOverlay && _detectionMode && _wanted && !_paused &&
@@ -677,6 +876,7 @@ static NeuralOverlayRect NeuralMathRect(CGRect r) {
 
 - (void)stop {
     NSAssert(NSThread.isMainThread, @"Neural lifecycle must run on main thread");
+    [self stopM2Bridge];
     _wanted = NO;
     _trackingEnabled=NO;
     _trackingRelative=NO;
@@ -936,6 +1136,9 @@ static NeuralOverlayRect NeuralMathRect(CGRect r) {
     });
 }
 
+- (void)dealloc {
+    _m2Session.cancelled=YES;
+}
 - (NSString *)report {
     NSAssert(NSThread.isMainThread, @"Neural report must run on main thread");
     @synchronized (self) {
@@ -975,6 +1178,7 @@ static NeuralOverlayRect NeuralMathRect(CGRect r) {
             [report appendFormat:@"\nZone : %.0f × %.0f %% du cadre (rectangle bleu).",
                 _detectorROI.size.width*100,_detectorROI.size.height*100];
             [report appendString:_trackingEnabled?(_trackingRelative?@"\nTest caméra relative : seulement pendant le maintien de Suivre.":@"\nTest curseur absolu : seulement pendant le maintien de Suivre."):@"\nMode détection : aucune commande automatique."];
+            if ([self isM2BridgeConfigured]) [report appendFormat:@"\nM2 PC : %@ (%@).",_m2Host,_m2Connected?@"connecté":@"en attente"];
         } else [report appendString:@"\nIA locale pré-entraînée (similarité visuelle). Aucun score de visée ni commande automatique."];
         return report;
     }

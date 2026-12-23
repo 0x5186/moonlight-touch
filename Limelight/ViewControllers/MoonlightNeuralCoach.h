@@ -17,6 +17,11 @@ NS_ASSUME_NONNULL_BEGIN
 // firstFrame resets the relative filter at the beginning of each new hold.
 - (void)setCursorHandler:(BOOL (^ _Nullable)(CGPoint location, BOOL relative, BOOL firstFrame))handler;
 - (void)setTrackingEnabled:(BOOL)enabled relative:(BOOL)relative;
+// Session-only pairing to an explicitly chosen private IPv4 Windows host.
+- (BOOL)configureM2BridgeHost:(NSString *)host key:(NSString *)key;
+- (void)clearM2Bridge;
+- (BOOL)isM2BridgeConfigured;
+- (nullable NSString *)m2BridgeHost;
 - (void)stop;
 - (void)setPaused:(BOOL)paused;
 - (NSString *)report;

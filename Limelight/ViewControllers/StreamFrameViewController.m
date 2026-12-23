@@ -333,7 +333,7 @@ typedef NS_ENUM(NSInteger, TouchMenuPage) {
     if (self.page==TouchMenuNeural) {
         BOOL preview=[self.neuralCoach isPreviewEnabled];
         return @[
-            [self group:@"Détection Core ML · V0.8" rows:@[
+            [self group:@"Détection Core ML · V0.9" rows:@[
                 [self item:@"neuralDetect30" title:@"Activer la détection · 30 i/s" detail:@"Utilise le modèle importé dans Neural Studio. Rectangles et mesures en direct, sans envoyer de commandes au PC." kind:@"link"],
                 [self item:@"neuralDetect15" title:@"Activer la détection · 15 i/s" detail:@"Mode de test à charge réduite. Cadence réelle variable." kind:@"link"]]],
             [self group:@"Zone de détection" rows:@[
@@ -347,11 +347,14 @@ typedef NS_ENUM(NSInteger, TouchMenuPage) {
                 [self item:@"neuralRelative30" title:@"Activer le suivi relatif · 30 i/s" detail:@"Pour ta démo 3D plein écran à souris verrouillée. Maintiens Suivre pour attendre et reprendre sur une nouvelle détection valide. Ne pas utiliser pour le bureau." kind:@"link"],
                 [self slider:@"NeuralRelativeMaxStep" title:@"Déplacement maximal" detail:@"Limite de mouvement par image et par axe. Commence à 4." min:1 max:12 step:1 fallback:4 unit:@" unités"],
                 [self slider:@"NeuralRelativeSmoothing" title:@"Lissage" detail:@"Plus élevé = mouvement plus progressif, mais plus lent à réagir." min:0 max:90 step:5 fallback:50 unit:@" %"]]],
+            [self group:@"Souris physique du PC · réseau local" rows:@[
+                [self item:@"neuralM2Pair" title:@"Configurer M2 PC" detail:[self.neuralCoach isM2BridgeConfigured]?[NSString stringWithFormat:@"Hôte %@ configuré pour cette session. Le compagnon se connecte uniquement en mode suivi.",[self.neuralCoach m2BridgeHost]]:@"Lance le compagnon Windows, puis saisis son IP privée et son code temporaire. Le clic droit Windows reste normal." kind:@"link"],
+                [self item:@"neuralM2Clear" title:@"Déconnecter M2 PC" detail:@"Désactive la liaison et oublie le code de cette session." kind:@"link"]]],
             [self group:@"Analyse locale" rows:@[
                 [self item:@"neural30" title:@"Démarrer / passer à 30 i/s" detail:@"Mode recommandé. Capture de l’écran de Moonlight après autorisation iOS." kind:@"link"],
                 [self item:@"neural60" title:@"Démarrer / passer à 60 i/s" detail:@"Mode performance expérimental. Cadence réelle variable." kind:@"link"],
                 [self item:@"neuralStop" title:@"Arrêter l’analyse et la détection" detail:@"Libère la capture. Aucun enregistrement ni envoi de vidéo." kind:@"danger"]]],
-            [self group:@"Diagnostic" rows:@[[self item:@"neuralReport" title:@"Mesures de la session · V0.8" detail:[self.neuralCoach report] kind:@"info"]]],
+            [self group:@"Diagnostic" rows:@[[self item:@"neuralReport" title:@"Mesures de la session · V0.9" detail:[self.neuralCoach report] kind:@"info"]]],
             [self group:@"Aperçu local" rows:@[
                 [self item:@"neuralPreviewToggle" title:preview?@"Désactiver l’aperçu":@"Activer l’aperçu" detail:@"Une miniature en niveaux de gris en mémoire, sans sauvegarde. Désactivée par défaut." kind:@"link"],
                 [self item:@"neuralPreviewImage" title:@"Dernière image analysée" detail:preview?@"Après activation, reprends le jeu quelques secondes puis reviens ici. L’image est figée pendant le menu.":@"Active l’aperçu pour vérifier le contenu effectivement capturé." kind:@"info"]]]
@@ -708,6 +711,45 @@ typedef NS_ENUM(NSInteger, TouchMenuPage) {
     // Refresh dependent ADS defaults only after the gesture has finished.
     if (self.page==TouchMenuAim) [self reloadPage];
 }
+- (void)configureNeuralM2Bridge {
+    UIAlertController *dialog=[UIAlertController alertControllerWithTitle:@"M2 PC"
+        message:@"Recopie l’adresse IPv4 privée et le code affichés par le compagnon Windows. Ils restent en mémoire uniquement pour cette session." preferredStyle:UIAlertControllerStyleAlert];
+    [dialog addTextFieldWithConfigurationHandler:^(UITextField *field) {
+        field.placeholder=@"192.168.x.x";
+        field.keyboardType=UIKeyboardTypeNumbersAndPunctuation;
+        field.autocorrectionType=UITextAutocorrectionTypeNo;
+        field.text=[self.neuralCoach m2BridgeHost];
+        field.accessibilityLabel=@"Adresse IP du PC";
+    }];
+    [dialog addTextFieldWithConfigurationHandler:^(UITextField *field) {
+        field.placeholder=@"Code de 32 caractères";
+        field.autocapitalizationType=UITextAutocapitalizationTypeNone;
+        field.autocorrectionType=UITextAutocorrectionTypeNo;
+        field.secureTextEntry=YES;
+        field.accessibilityLabel=@"Code d’association";
+    }];
+    [dialog addAction:[UIAlertAction actionWithTitle:@"Annuler" style:UIAlertActionStyleCancel handler:nil]];
+    __weak TouchStreamSettingsController *weakSelf=self;
+    __weak UIAlertController *weakDialog=dialog;
+    [dialog addAction:[UIAlertAction actionWithTitle:@"Associer" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+        TouchStreamSettingsController *controller=weakSelf;
+        NSArray<UITextField *> *fields=weakDialog.textFields;
+        if (!controller || fields.count!=2) return;
+        if ([controller.neuralCoach configureM2BridgeHost:fields[0].text?:@"" key:fields[1].text?:@""]) {
+            [controller reloadPage];
+        } else {
+            // Present after the pairing dialog has dismissed.
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(.35*NSEC_PER_SEC)),dispatch_get_main_queue(), ^{
+                if (!controller.view.window || controller.presentedViewController) return;
+                UIAlertController *error=[UIAlertController alertControllerWithTitle:@"Association invalide"
+                    message:@"Utilise une IPv4 privée du PC et le code hexadécimal de 32 caractères affiché." preferredStyle:UIAlertControllerStyleAlert];
+                [error addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
+                [controller presentViewController:error animated:YES completion:nil];
+            });
+        }
+    }]];
+    [self presentViewController:dialog animated:YES completion:nil];
+}
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
     NSString *key=self.sections[indexPath.section][@"rows"][indexPath.row][@"key"];
@@ -718,6 +760,11 @@ typedef NS_ENUM(NSInteger, TouchMenuPage) {
     else if ([key isEqualToString:@"buttons"]) [self openPage:TouchMenuButtons];
     else if ([key isEqualToString:@"profiles"]) [self openPage:TouchMenuProfiles];
     else if ([key isEqualToString:@"neural"]) [self openPage:TouchMenuNeural];
+    else if ([key isEqualToString:@"neuralM2Pair"]) [self configureNeuralM2Bridge];
+    else if ([key isEqualToString:@"neuralM2Clear"]) {
+        [self.neuralCoach clearM2Bridge];
+        [self reloadPage];
+    }
     else if ([key isEqualToString:@"neuralPreviewToggle"]) {
         [self.neuralCoach setPreviewEnabled:![self.neuralCoach isPreviewEnabled]];
         [self reloadPage];

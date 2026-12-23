@@ -22,6 +22,8 @@ jobs:
             /tmp/neural-cadence-test
             cc -std=c11 -Wall -Wextra -Werror tests/NeuralOverlayMathTests.c -lm -o /tmp/neural-overlay-test
             /tmp/neural-overlay-test
+            cc -std=c11 -Wall -Wextra -Werror tests/NeuralM2ProtocolTests.c -o /tmp/neural-m2-test
+            /tmp/neural-m2-test
       - run:
           name: Build Moonlight Release for iPhone
           command: |

@@ -1,4 +1,24 @@
-# Moonlight Neural — prototype 0.8 (iOS)
+# Moonlight Neural — prototype 0.9 (iOS)
+
+## New in 0.9: optional PC M2 companion on a private LAN
+
+This companion is for your own remote desktop or personal demo, not an input override. A mouse plugged into Windows continues to click and move normally. The helper reads only the current physical right-button state via Windows GetAsyncKeyState (high bit; Windows reports the button state rather than a unique hardware device). It sends no synthetic clicks, installs no drivers or hooks, and does not redirect motion or read keyboard input.
+
+On the Windows PC, from the updated repository directory in **PowerShell**:
+
+```powershell
+powershell -NoProfile -File .\host-tools\NeuralM2Bridge.ps1
+```
+
+Choose the PC's Wi-Fi or Ethernet private IPv4 address from the list (not a virtual WSL adapter). Keep the PowerShell window open; the companion displays a temporary random pairing code. If Windows Firewall prompts, allow only the private network; do not make a public firewall rule or forward port 48090. The listener binds to the chosen private address and serves one authenticated client.
+
+On the iPhone, in stream settings → **Moonlight Neural → Souris physique du PC · réseau local → Configurer M2 PC**, enter the PC IPv4 and displayed code. Select the desktop cursor or personal full-screen 3D demo tracking option. The connection is active only during the opted-in tracking mode. Release M2 after association, then hold it to activate the existing Suivre behavior. Release it to stop. The temporary touch button still works; a hold has a single owner so a touch release does not cancel an active M2 hold. No normal Windows input binding is modified.
+
+A random challenge and HMAC-SHA256 signed, monotonic state messages authenticate the local connection (the button state itself is not encrypted). A heartbeat timeout of 350 ms closes the connection and cancels an active M2 hold. Reconnection requires a newly observed released state before an app can trigger the next hold. A stream menu, pause, disconnect, or manual **Déconnecter M2 PC** cancels the bridge. The pairing secret is session-only, held in memory; no token is written to app preferences or Git. Stop the Windows companion with Ctrl+C or close its window. Use only a trusted, shared local network; no internet port forwarding.
+
+The protocol's C helpers have portable tests. Test the actual Windows PowerShell companion and iPhone build/connection before relying on it; their network and input behavior cannot be validated by the portable tests alone.
+
+The section below documents the previous continuous-hold prototype.
 
 ## New in 0.8: continuous hold and visible detection gaps
 
