@@ -14,6 +14,7 @@
 #import "DataManager.h"
 #if !TARGET_OS_TV
 #import "MoonlightNeuralCoach.h"
+#import "Utils.h"
 #import "NeuralOverlayMath.h"
 #endif
 
@@ -411,10 +412,10 @@ static BOOL NeuralIsDetectionAction(NSString *action) {
     if (self.page==TouchMenuNeural) {
         BOOL preview=[self.neuralCoach isPreviewEnabled];
         return @[
-            [self group:@"Neural Performance · V0.18 bêta" rows:@[
+            [self group:@"Neural Performance · V0.18.1 bêta" rows:@[
                 [self item:@"neuralPerfVisible" title:@"Benchmark A · vidéo affichée" detail:@"Détection visuelle uniquement, cadence source, protections thermiques actives. Tableau Web local." kind:@"link"],
                 [self item:@"neuralPerfHeadless" title:@"Benchmark B · sans rendu vidéo" detail:@"Même modèle et même analyse. Supprime uniquement la présentation vidéo iPhone. Aucune commande automatique." kind:@"link"],
-                [self item:@"neuralPerfAddress" title:@"Copier l’adresse du tableau Web" detail:[self.neuralCoach performanceDashboardAddress]?@"Adresse privée valable seulement pendant cette session. Ne la partage pas.":@"Démarre A ou B, puis ouvre l’adresse affichée sur l’iPhone dans le navigateur du PC." kind:@"link"]]],
+                [self item:@"neuralPerfAddress" title:@"Copier l’adresse du tableau Web" detail:[self.neuralCoach performanceDashboardAddress]?@"Code court de 4 caractères. Accessible uniquement depuis le PC connecté, pendant cette session.":@"Démarre A ou B, puis ouvre l’adresse affichée sur l’iPhone dans le navigateur du PC." kind:@"link"]]],
             [self group:@"Détection Core ML · modes existants" rows:@[
                 [self item:@"neuralDetect30" title:@"Activer la détection · 30 i/s" detail:@"Utilise le modèle importé dans Neural Studio. Rectangles et mesures en direct, sans envoyer de commandes au PC." kind:@"link"],
                 [self item:@"neuralDetect15" title:@"Activer la détection · 15 i/s" detail:@"Mode de test à charge réduite. Cadence réelle variable." kind:@"link"],
@@ -444,7 +445,7 @@ static BOOL NeuralIsDetectionAction(NSString *action) {
                 [self item:@"neural30" title:@"Démarrer / passer à 30 i/s" detail:@"Mode recommandé. Capture de l’écran de Moonlight après autorisation iOS." kind:@"link"],
                 [self item:@"neural60" title:@"Démarrer / passer à 60 i/s" detail:@"Mode performance expérimental. Cadence réelle variable." kind:@"link"],
                 [self item:@"neuralStop" title:@"Arrêter l’analyse et la détection" detail:@"Libère la capture. Aucun enregistrement ni envoi de vidéo." kind:@"danger"]]],
-            [self group:@"Diagnostic" rows:@[[self item:@"neuralReport" title:@"Mesures de la session · V0.18" detail:[self.neuralCoach report] kind:@"info"]]],
+            [self group:@"Diagnostic" rows:@[[self item:@"neuralReport" title:@"Mesures de la session · V0.18.1" detail:[self.neuralCoach report] kind:@"info"]]],
             [self group:@"Aperçu local" rows:@[
                 [self item:@"neuralPreviewToggle" title:preview?@"Désactiver l’aperçu":@"Activer l’aperçu" detail:@"Une miniature en niveaux de gris en mémoire, sans sauvegarde. Désactivée par défaut." kind:@"link"],
                 [self item:@"neuralPreviewImage" title:@"Dernière image analysée" detail:preview?@"Après activation, reprends le jeu quelques secondes puis reviens ici. L’image est figée pendant le menu.":@"Active l’aperçu pour vérifier le contenu effectivement capturé." kind:@"info"]]]
@@ -1422,7 +1423,7 @@ static BOOL NeuralIsDetectionAction(NSString *action) {
                 BOOL hybrid=adaptive || latest || [action isEqualToString:@"neuralHybrid"];
                 BOOL performance=[action isEqualToString:@"neuralPerfVisible"] || [action isEqualToString:@"neuralPerfHeadless"];
                 BOOL started=ready && (performance?
-                    [strongSelf->_neuralCoach startPerformanceWithPresentation:[action isEqualToString:@"neuralPerfVisible"]]:hybrid?
+                    [strongSelf->_neuralCoach startPerformanceWithPresentation:[action isEqualToString:@"neuralPerfVisible"] hostIPv4:([Utils addressPortStringToAddress:strongSelf.streamConfig.host]?:@"")]:hybrid?
                     [strongSelf->_neuralCoach startHybridDetectionAdaptive:adaptive latest:latest]:tracking?
                     [strongSelf->_neuralCoach startFollowingRelative:relative]:
                     [strongSelf->_neuralCoach startDetectionWithTargetFPS:detectorFPS]);

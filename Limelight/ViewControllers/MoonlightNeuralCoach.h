@@ -15,7 +15,7 @@ NS_ASSUME_NONNULL_BEGIN
 // Experimental, direct-video-only hybrid visualization; no cursor input.
 - (BOOL)startHybridDetectionAdaptive:(BOOL)adaptive latest:(BOOL)latest;
 // Explicit read-only A/B performance benchmark. Browser display is diagnostic only.
-- (BOOL)startPerformanceWithPresentation:(BOOL)presentation;
+- (BOOL)startPerformanceWithPresentation:(BOOL)presentation hostIPv4:(NSString *)hostIPv4;
 - (nullable NSString *)performanceDashboardAddress;
 - (void)setPerformancePresentationHandler:(void (^ _Nullable)(BOOL suppress))handler;
 // Explicit follow mode keeps the selected source and refuses silent fallback.

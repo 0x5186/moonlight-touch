@@ -1243,7 +1243,7 @@ static NSArray<NSNumber *> *NeuralValidatedPCKeys(id keys) {
     _performancePresentationHandler=[handler copy];
     [self updatePerformanceUI];
 }
-- (BOOL)startPerformanceWithPresentation:(BOOL)presentation {
+- (BOOL)startPerformanceWithPresentation:(BOOL)presentation hostIPv4:(NSString *)hostIPv4 {
     NSAssert(NSThread.isMainThread,@"Performance lifecycle must run on main thread");
     BOOL runningReplayKit;
     @synchronized(self) { runningReplayKit=_state==NeuralRunning && !_usingDecodedVideo; }
@@ -1256,8 +1256,8 @@ static NSArray<NSNumber *> *NeuralValidatedPCKeys(id keys) {
     if (_state==NeuralRunning) [self stop];
     [self setTrackingEnabled:NO relative:NO];
     NeuralPerformanceDashboard *dashboard=[NeuralPerformanceDashboard new];
-    if (![dashboard start]) {
-        _error=@"Tableau Web indisponible : vérifie le Wi-Fi local privé de l’iPhone et l’autorisation réseau local.";
+    if (![dashboard startForHostIPv4:hostIPv4]) {
+        _error=@"Tableau Web indisponible : connecte Moonlight au PC via son IPv4 privée, sur le même Wi-Fi local, et vérifie l’autorisation réseau local.";
         return NO;
     }
     _performanceDashboard=dashboard;

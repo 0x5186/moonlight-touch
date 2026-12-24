@@ -15,7 +15,7 @@
 
 @interface NeuralPerformanceDashboard : NSObject
 @property(nonatomic,copy,readonly) NSString *address;
-- (BOOL)start;
+- (BOOL)startForHostIPv4:(NSString *)host;
 - (void)stop;
 - (void)publish:(NSDictionary *)snapshot;
 @end
@@ -30,7 +30,7 @@ static NSString *NeuralDashboardHTML(void) {
     @"<section><h2>Aperçu des détections · échantillon</h2><canvas id='view' width='800' height='450' aria-label='Rectangles diagnostiques de la scène, sans vidéo'></canvas><p>Schéma normalisé, actualisé une fois par seconde. Aucun flux vidéo, aucune commande de souris. Le bouton met uniquement en pause cet affichage.</p><p id='detail'>En attente des mesures.</p></section>"
     @"<script>const q=s=>document.getElementById(s),c=q('view'),ctx=c.getContext('2d');let active=true,controller=null,pollTimer=null;function clear(){ctx.clearRect(0,0,c.width,c.height);ctx.strokeStyle='#344153';for(let i=1;i<4;i++){ctx.beginPath();ctx.moveTo(i*c.width/4,0);ctx.lineTo(i*c.width/4,c.height);ctx.stroke();ctx.beginPath();ctx.moveTo(0,i*c.height/4);ctx.lineTo(c.width,i*c.height/4);ctx.stroke()}}"
     @"function num(v){return typeof v==='number'&&Number.isFinite(v)?v.toFixed(1):'—'}function render(s){q('state').textContent=s.status||'En attente';for(const k of ['capture','fps','ms','age'])q(k).textContent=num(s[k]);q('detail').textContent='Rendu : '+(s.presentation?'visible':'désactivé')+' · images traitées : '+(s.runs||0)+' · écartées : '+(s.drops||0)+' · erreurs : '+(s.errors||0);clear();if(!Array.isArray(s.boxes))return;ctx.strokeStyle='#7ee2ab';ctx.lineWidth=2;for(const b of s.boxes){if(!Array.isArray(b)||b.length!==4||!b.every(Number.isFinite))continue;ctx.strokeRect(b[0]*c.width,(1-b[1]-b[3])*c.height,b[2]*c.width,b[3]*c.height)}}"
-    @"async function poll(){if(!active||controller)return;controller=new AbortController();let timeout=setTimeout(()=>controller&&controller.abort(),1500);try{const r=await fetch('snapshot',{cache:'no-store',signal:controller.signal});if(!r.ok)throw Error();const s=await r.json();if(active)render(s)}catch(e){if(active){clear();q('state').textContent='Session indisponible · vérifier l’iPhone';q('detail').textContent='En attente des mesures.';for(const k of ['capture','fps','ms','age'])q(k).textContent='—'}}finally{clearTimeout(timeout);controller=null;if(active){clearTimeout(pollTimer);pollTimer=setTimeout(poll,1000)}}}"
+    @"async function poll(){if(!active||controller)return;controller=new AbortController();let timeout=setTimeout(()=>controller&&controller.abort(),1500);try{const r=await fetch(location.pathname.replace(/\\/?$/,'/')+'snapshot',{cache:'no-store',signal:controller.signal});if(!r.ok)throw Error();const s=await r.json();if(active)render(s)}catch(e){if(active){clear();q('state').textContent='Session indisponible · vérifier l’iPhone';q('detail').textContent='En attente des mesures.';for(const k of ['capture','fps','ms','age'])q(k).textContent='—'}}finally{clearTimeout(timeout);controller=null;if(active){clearTimeout(pollTimer);pollTimer=setTimeout(poll,1000)}}}"
     @"q('toggle').onclick=()=>{active=!active;clearTimeout(pollTimer);q('toggle').textContent=active?'Mettre en pause':'Reprendre l’aperçu';q('toggle').setAttribute('aria-pressed',String(active));if(active){if(!controller)poll()}else{if(controller)controller.abort();clear();q('state').textContent='Aperçu en pause'}};clear();poll();</script></body></html>";
 }
 
@@ -38,8 +38,10 @@ static NSString *NeuralDashboardHTML(void) {
     dispatch_source_t _listener;
     BOOL _active;
     NSData *_snapshot;
-    NSString *_token;
-    uint32_t _localAddress, _netmask;
+    NSString *_code, *_authority;
+    uint32_t _localAddress, _netmask, _allowedHost;
+    NSUInteger _invalidAttempts;
+    NSTimeInterval _attemptWindow, _blockedUntil;
     NSString *_address;
 }
 @synthesize address=_address;
@@ -73,7 +75,8 @@ static void NeuralDashboardRespond(int fd, int code, NSString *mime, NSData *bod
 }
 
 - (void)handleClient:(int)fd peer:(uint32_t)peer {
-    if (!NeuralDashboardSamePrivateSubnet(_localAddress,peer,_netmask)) return;
+    // Refuse all devices except the selected streaming PC before reading data.
+    if (!NeuralDashboardAllowedPeer(_localAddress,peer,_netmask,_allowedHost)) return;
     int one=1;
     setsockopt(fd,SOL_SOCKET,SO_NOSIGPIPE,&one,sizeof(one));
     // Accepted sockets are forced to blocking with bounded timeouts. One
@@ -94,10 +97,28 @@ static void NeuralDashboardRespond(int fd, int code, NSString *mime, NSData *bod
     if (!strstr(request,"\r\n\r\n")) return;
     char method[8]={0},path[128]={0},version[12]={0};
     if (sscanf(request,"%7s %127s %11s",method,path,version)!=3 || (strcmp(version,"HTTP/1.1")&&strcmp(version,"HTTP/1.0"))) return;
+    // Require the numeric address and port in Host. This prevents a different
+    // browser origin (including a re-bound DNS name) from accessing snapshots.
+    NSString *headerText=[[NSString alloc] initWithBytes:request length:used encoding:NSISOLatin1StringEncoding];
+    NSString *hostHeader=nil;
+    for (NSString *line in [headerText componentsSeparatedByString:@"\r\n"]) {
+        if (line.length==0) break;
+        NSRange colon=[line rangeOfString:@":"];
+        if (colon.location==NSNotFound || ![[line substringToIndex:colon.location].lowercaseString isEqualToString:@"host"]) continue;
+        if (hostHeader) return; // Ambiguous duplicate Host header.
+        hostHeader=[[line substringFromIndex:colon.location+1] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
+    }
     NeuralDashboardRoute route; NSData *snapshot;
     @synchronized(self) {
-        if (!_active) return;
-        route=NeuralDashboardRouteForRequest(method,path,_token.UTF8String);
+        if (!_active || ![hostHeader isEqualToString:_authority]) return;
+        NSTimeInterval now=NSProcessInfo.processInfo.systemUptime;
+        if (now<_blockedUntil) return;
+        route=NeuralDashboardRouteForRequest(method,path,_code.UTF8String);
+        // Browsers often request /favicon.ico; it is not a code attempt.
+        if (route==NeuralDashboardDenied && strcmp(path,"/favicon.ico")!=0) {
+            if (now-_attemptWindow>=30) { _attemptWindow=now; _invalidAttempts=0; }
+            if (++_invalidAttempts>=8) { _blockedUntil=now+10; _invalidAttempts=0; _attemptWindow=now; }
+        }
         snapshot=_snapshot;
     }
     if (route==NeuralDashboardPage) NeuralDashboardRespond(fd,200,@"text/html; charset=utf-8",[NeuralDashboardHTML() dataUsingEncoding:NSUTF8StringEncoding]);
@@ -105,14 +126,18 @@ static void NeuralDashboardRespond(int fd, int code, NSString *mime, NSData *bod
     else NeuralDashboardRespond(fd,404,@"text/plain",[NSData data]);
 }
 
-- (BOOL)start {
+- (BOOL)startForHostIPv4:(NSString *)host {
     [self stop];
-    struct in_addr ip={0},mask={0};
-    if (!NeuralDashboardWiFi(&ip,&mask)) return NO;
-    uint8_t secret[16];
-    if (SecRandomCopyBytes(kSecRandomDefault,sizeof(secret),secret)!=errSecSuccess) return NO;
-    NSMutableString *token=[NSMutableString stringWithCapacity:32];
-    for (NSUInteger i=0;i<sizeof(secret);i++) [token appendFormat:@"%02x",(unsigned)secret[i]];
+    struct in_addr ip={0},mask={0},peer={0};
+    if (!NeuralDashboardWiFi(&ip,&mask) || !host.length || inet_pton(AF_INET,host.UTF8String,&peer)!=1 ||
+        !NeuralDashboardAllowedPeer(ntohl(ip.s_addr),ntohl(peer.s_addr),ntohl(mask.s_addr),ntohl(peer.s_addr))) return NO;
+    // Four unambiguous lowercase letters/digits, with uniform sampling.
+    static const char alphabet[]="23456789abcdefghjklmnpqrstuvwxyz";
+    uint8_t randomBytes[NEURAL_DASHBOARD_CODE_LENGTH];
+    if (SecRandomCopyBytes(kSecRandomDefault,sizeof(randomBytes),randomBytes)!=errSecSuccess) return NO;
+    char characters[NEURAL_DASHBOARD_CODE_LENGTH+1]={0};
+    for (NSUInteger i=0;i<sizeof(randomBytes);i++) characters[i]=alphabet[randomBytes[i]&31u];
+    NSString *code=[NSString stringWithUTF8String:characters];
     int fd=socket(AF_INET,SOCK_STREAM,0);
     if (fd<0) return NO;
     int one=1; setsockopt(fd,SOL_SOCKET,SO_REUSEADDR,&one,sizeof(one));
@@ -122,12 +147,14 @@ static void NeuralDashboardRespond(int fd, int code, NSString *mime, NSData *bod
     socklen_t addressLength=sizeof(bindAddress);
     int flags=fcntl(fd,F_GETFL,0);
     if (flags<0 || fcntl(fd,F_SETFL,flags|O_NONBLOCK)<0 || bind(fd,(struct sockaddr *)&bindAddress,sizeof(bindAddress))!=0 || listen(fd,4)!=0 || getsockname(fd,(struct sockaddr *)&bindAddress,&addressLength)!=0) {close(fd);return NO;}
-    char host[INET_ADDRSTRLEN];
-    if (!inet_ntop(AF_INET,&ip,host,sizeof(host))) {close(fd);return NO;}
-    _localAddress=ntohl(ip.s_addr); _netmask=ntohl(mask.s_addr);
+    char localHost[INET_ADDRSTRLEN];
+    if (!inet_ntop(AF_INET,&ip,localHost,sizeof(localHost))) {close(fd);return NO;}
+    _localAddress=ntohl(ip.s_addr); _netmask=ntohl(mask.s_addr); _allowedHost=ntohl(peer.s_addr);
     @synchronized(self) {
-        _token=[token copy]; _active=YES; _snapshot=nil;
-        _address=[NSString stringWithFormat:@"http://%s:%u/%@/",host,(unsigned)ntohs(bindAddress.sin_port),token];
+        _code=[code copy]; _active=YES; _snapshot=nil;
+        _invalidAttempts=0; _attemptWindow=NSProcessInfo.processInfo.systemUptime; _blockedUntil=0;
+        _authority=[NSString stringWithFormat:@"%s:%u",localHost,(unsigned)ntohs(bindAddress.sin_port)];
+        _address=[NSString stringWithFormat:@"http://%@/%@/",_authority,_code];
     }
     dispatch_queue_t queue=dispatch_queue_create("com.moonlight.neural.dashboard",DISPATCH_QUEUE_SERIAL);
     dispatch_source_t source=dispatch_source_create(DISPATCH_SOURCE_TYPE_READ,(uintptr_t)fd,0,queue);
@@ -155,7 +182,7 @@ static void NeuralDashboardRespond(int fd, int code, NSString *mime, NSData *bod
     @synchronized(self) { if (_active) _snapshot=encoded; }
 }
 - (void)stop {
-    @synchronized(self) { _active=NO; _snapshot=nil; _token=nil; _address=nil; }
+    @synchronized(self) { _active=NO; _snapshot=nil; _code=nil; _authority=nil; _address=nil; }
     if (_listener) {dispatch_source_cancel(_listener);_listener=nil;}
 }
 - (void)dealloc { [self stop]; }
