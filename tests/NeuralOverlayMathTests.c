@@ -111,5 +111,19 @@ int main(void) {
     NeuralOverlayRect blend=NeuralRectBlend((NeuralOverlayRect){.2,.3,.2,.1},
                                             (NeuralOverlayRect){.3,.5,.4,.3},.5);
     assert(near(blend.x,.25) && near(blend.y,.4) && near(blend.width,.3) && near(blend.height,.2));
+    NeuralOverlayRect future={0};
+    NeuralOverlayRect before={.30,.40,.15,.15}, after={.32,.41,.15,.15};
+    assert(NeuralVisualProjectBox(before,after,.04,40,&future));
+    assert(near(future.x,.34) && near(future.y,.42));
+    assert(NeuralVisualProjectBox(after,before,.04,40,&future));
+    assert(near(future.x,.28) && near(future.y,.39));
+    assert(!NeuralVisualProjectBox(before,after,.04,0,&future));
+    assert(!NeuralVisualProjectBox(before,after,.20,40,&future));
+    assert(!NeuralVisualProjectBox(before,after,0,40,&future));
+    assert(!NeuralVisualProjectBox(before,before,.04,40,&future));
+    assert(!NeuralVisualProjectBox(before,(NeuralOverlayRect){.80,.40,.15,.15},.04,40,&future));
+    assert(!NeuralVisualProjectBox((NeuralOverlayRect){.81,.40,.15,.15},
+                                   (NeuralOverlayRect){.84,.40,.15,.15},.04,100,&future));
+    assert(!NeuralVisualProjectBox(before,after,.04,NAN,&future));
     return 0;
 }

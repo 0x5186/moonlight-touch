@@ -1,5 +1,9 @@
-# Moonlight Neural — prototype 0.17 (iOS)
+# Moonlight Neural — prototype 0.20 (iOS)
 
+
+## V0.20 — native visual forecast experiment (based on V0.17)
+
+No web dashboard. In the native Neural menu, set **Prévision visuelle · diagnostic → Anticipation** (0–150 ms; 0 disables it). Start standard read-only detection at 30 or 60 IPS on a personal test scene. With one confident, consistently detected object, the green box is measured and a dashed violet outline indicates a short forecast in the image. An empty, ambiguous, stale or incompatible frame clears it. Compare both motion directions and abrupt stops. This is a visual diagnostic only: it is disabled in follow and hybrid modes and does not change the existing camera, cursor, or shortcut behavior. Image motion includes camera motion; this is not a measured world-space velocity or an end-to-end latency correction.
 
 ## V0.17 beta: latest-frame scheduling comparison
 

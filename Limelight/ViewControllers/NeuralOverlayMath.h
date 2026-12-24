@@ -93,6 +93,33 @@ static inline bool NeuralRectCanContinue(NeuralOverlayRect previous, NeuralOverl
         (overlap>=.10 || NeuralRectCenterDistanceSquared(previous,next)<=maxShift*maxShift);
 }
 
+// Read-only motion preview: a future box outline for a single object in
+// consecutive diagnostic frames. Never use an estimated box for pointer input.
+// Short horizon, no extrapolation across cuts, gaps, or outside the image.
+static inline bool NeuralVisualBoxValid(NeuralOverlayRect r) {
+    return isfinite(r.x) && isfinite(r.y) && isfinite(r.width) && isfinite(r.height) &&
+        r.x>=0 && r.y>=0 && r.width>0 && r.height>0 &&
+        r.x+r.width<=1.000001 && r.y+r.height<=1.000001;
+}
+static inline bool NeuralVisualProjectBox(NeuralOverlayRect previous, NeuralOverlayRect current,
+        double dt, double horizonMS, NeuralOverlayRect *future) {
+    if (!future || !NeuralVisualBoxValid(previous) || !NeuralVisualBoxValid(current) ||
+        !isfinite(dt) || dt<.008 || dt>.15 || !isfinite(horizonMS) || horizonMS<=0 ||
+        !NeuralRectCanContinue(previous,current)) return false;
+    double ratio=(current.width*current.height)/(previous.width*previous.height);
+    if (ratio<.65 || ratio>1.55) return false;
+    double horizon=NeuralClamp(horizonMS,0,150)/1000.0;
+    double dx=((current.x+current.width/2)-(previous.x+previous.width/2))*horizon/dt;
+    double dy=((current.y+current.height/2)-(previous.y+previous.height/2))*horizon/dt;
+    // Keep an uncertain outline bounded; omit it rather than clipping
+    // it at a screen edge (which would misrepresent its motion).
+    if (hypot(dx,dy)>.12 || hypot(dx,dy)<.001) return false;
+    NeuralOverlayRect estimate={current.x+dx,current.y+dy,current.width,current.height};
+    if (!NeuralVisualBoxValid(estimate)) return false;
+    *future=estimate;
+    return true;
+}
+
 // A missed observation pauses input without ending the user's hold.
 // Retain the identity/last box for a limited grace period, then allow an
 // explicit continued hold to wait for a new detection. Clock is monotonic.
