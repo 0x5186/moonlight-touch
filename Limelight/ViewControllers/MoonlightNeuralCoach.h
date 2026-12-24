@@ -14,6 +14,10 @@ NS_ASSUME_NONNULL_BEGIN
 - (BOOL)startDetectionWithTargetFPS:(NSUInteger)fps;
 // Experimental, direct-video-only hybrid visualization; no cursor input.
 - (BOOL)startHybridDetectionAdaptive:(BOOL)adaptive latest:(BOOL)latest;
+// Explicit read-only A/B performance benchmark. Browser display is diagnostic only.
+- (BOOL)startPerformanceWithPresentation:(BOOL)presentation;
+- (nullable NSString *)performanceDashboardAddress;
+- (void)setPerformancePresentationHandler:(void (^ _Nullable)(BOOL suppress))handler;
 // Explicit follow mode keeps the selected source and refuses silent fallback.
 - (BOOL)startFollowingRelative:(BOOL)relative;
 - (nullable NSString *)captureError;

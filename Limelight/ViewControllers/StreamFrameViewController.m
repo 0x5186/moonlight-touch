@@ -366,7 +366,7 @@ typedef NS_ENUM(NSInteger, TouchMenuPage) {
 
 // The menu and the stream controller must agree on every analysis action.
 static BOOL NeuralIsDetectionAction(NSString *action) {
-    return [action isEqualToString:@"neuralHybrid"] || [action isEqualToString:@"neuralHybridAdaptive"] || [action isEqualToString:@"neuralHybridLatest"] || [action isEqualToString:@"neuralDetect30"] ||
+    return [action isEqualToString:@"neuralPerfVisible"] || [action isEqualToString:@"neuralPerfHeadless"] || [action isEqualToString:@"neuralHybrid"] || [action isEqualToString:@"neuralHybridAdaptive"] || [action isEqualToString:@"neuralHybridLatest"] || [action isEqualToString:@"neuralDetect30"] ||
            [action isEqualToString:@"neuralDetect15"] || [action isEqualToString:@"neuralDetect60"] ||
            [action isEqualToString:@"neuralTrack30"] || [action isEqualToString:@"neuralRelative30"];
 }
@@ -411,7 +411,11 @@ static BOOL NeuralIsDetectionAction(NSString *action) {
     if (self.page==TouchMenuNeural) {
         BOOL preview=[self.neuralCoach isPreviewEnabled];
         return @[
-            [self group:@"Détection Core ML · V0.17 bêta" rows:@[
+            [self group:@"Neural Performance · V0.18 bêta" rows:@[
+                [self item:@"neuralPerfVisible" title:@"Benchmark A · vidéo affichée" detail:@"Détection visuelle uniquement, cadence source, protections thermiques actives. Tableau Web local." kind:@"link"],
+                [self item:@"neuralPerfHeadless" title:@"Benchmark B · sans rendu vidéo" detail:@"Même modèle et même analyse. Supprime uniquement la présentation vidéo iPhone. Aucune commande automatique." kind:@"link"],
+                [self item:@"neuralPerfAddress" title:@"Copier l’adresse du tableau Web" detail:[self.neuralCoach performanceDashboardAddress]?@"Adresse privée valable seulement pendant cette session. Ne la partage pas.":@"Démarre A ou B, puis ouvre l’adresse affichée sur l’iPhone dans le navigateur du PC." kind:@"link"]]],
+            [self group:@"Détection Core ML · modes existants" rows:@[
                 [self item:@"neuralDetect30" title:@"Activer la détection · 30 i/s" detail:@"Utilise le modèle importé dans Neural Studio. Rectangles et mesures en direct, sans envoyer de commandes au PC." kind:@"link"],
                 [self item:@"neuralDetect15" title:@"Activer la détection · 15 i/s" detail:@"Mode de test à charge réduite. Cadence réelle variable." kind:@"link"],
                 [self item:@"neuralDetect60" title:@"Détection expérimentale · 60 i/s" detail:@"Affichage des objets uniquement. Mesure la cadence maximale sans changer les contrôles." kind:@"link"],
@@ -440,7 +444,7 @@ static BOOL NeuralIsDetectionAction(NSString *action) {
                 [self item:@"neural30" title:@"Démarrer / passer à 30 i/s" detail:@"Mode recommandé. Capture de l’écran de Moonlight après autorisation iOS." kind:@"link"],
                 [self item:@"neural60" title:@"Démarrer / passer à 60 i/s" detail:@"Mode performance expérimental. Cadence réelle variable." kind:@"link"],
                 [self item:@"neuralStop" title:@"Arrêter l’analyse et la détection" detail:@"Libère la capture. Aucun enregistrement ni envoi de vidéo." kind:@"danger"]]],
-            [self group:@"Diagnostic" rows:@[[self item:@"neuralReport" title:@"Mesures de la session · V0.17" detail:[self.neuralCoach report] kind:@"info"]]],
+            [self group:@"Diagnostic" rows:@[[self item:@"neuralReport" title:@"Mesures de la session · V0.18" detail:[self.neuralCoach report] kind:@"info"]]],
             [self group:@"Aperçu local" rows:@[
                 [self item:@"neuralPreviewToggle" title:preview?@"Désactiver l’aperçu":@"Activer l’aperçu" detail:@"Une miniature en niveaux de gris en mémoire, sans sauvegarde. Désactivée par défaut." kind:@"link"],
                 [self item:@"neuralPreviewImage" title:@"Dernière image analysée" detail:preview?@"Après activation, reprends le jeu quelques secondes puis reviens ici. L’image est figée pendant le menu.":@"Active l’aperçu pour vérifier le contenu effectivement capturé." kind:@"info"]]]
@@ -894,6 +898,13 @@ static BOOL NeuralIsDetectionAction(NSString *action) {
         [self.neuralCoach clearM2Bridge];
         [self reloadPage];
     }
+    else if ([key isEqualToString:@"neuralPerfAddress"]) {
+        NSString *address=[self.neuralCoach performanceDashboardAddress];
+        UIAlertController *notice=[UIAlertController alertControllerWithTitle:@"Tableau Web local" message:address?:@"Démarre d’abord un benchmark A ou B." preferredStyle:UIAlertControllerStyleAlert];
+        if (address) [notice addAction:[UIAlertAction actionWithTitle:@"Copier" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a){ UIPasteboard.generalPasteboard.string=address; }]];
+        [notice addAction:[UIAlertAction actionWithTitle:@"Fermer" style:UIAlertActionStyleCancel handler:nil]];
+        [self presentViewController:notice animated:YES completion:nil];
+    }
     else if ([key isEqualToString:@"neuralDirectToggle"]) {
         NSUserDefaults *defaults=NSUserDefaults.standardUserDefaults;
         [defaults setBool:![defaults boolForKey:@"NeuralDirectDecoder"] forKey:@"NeuralDirectDecoder"];
@@ -1035,6 +1046,10 @@ static BOOL NeuralIsDetectionAction(NSString *action) {
 #if !TARGET_OS_TV
     TouchRestoreProfileController(startupProfile,_controllerSupport,_streamView);
     __weak StreamFrameViewController *weakDecoderSelf=self;
+    [_neuralCoach setPerformancePresentationHandler:^(BOOL suppress) {
+        StreamFrameViewController *c=weakDecoderSelf;
+        if (c) c->_streamView.neuralSuppressPresentation=suppress;
+    }];
     _streamView.neuralVideoStateHandler=^(BOOL available,NSString *reason) {
         StreamFrameViewController *c=weakDecoderSelf;
         if (c) [c->_neuralCoach setDecodedVideoAvailable:available reason:reason];
@@ -1292,7 +1307,9 @@ static BOOL NeuralIsDetectionAction(NSString *action) {
 // This will fire if the user opens control center or gets a low battery message
 - (void)applicationWillResignActive:(NSNotification *)notification {
 #if !TARGET_OS_TV
-    [_neuralCoach setPaused:YES];
+    // Invalidate the read-only local web session when leaving the foreground.
+    if ([_neuralCoach performanceDashboardAddress]) [self stopNeuralCoach];
+    else [_neuralCoach setPaused:YES];
 #endif
     [_controllerSupport setTouchPatternAvailable:NO];
     [_streamView releaseTouchInputs];
@@ -1403,7 +1420,9 @@ static BOOL NeuralIsDetectionAction(NSString *action) {
                 BOOL adaptive=[action isEqualToString:@"neuralHybridAdaptive"];
                 BOOL latest=[action isEqualToString:@"neuralHybridLatest"];
                 BOOL hybrid=adaptive || latest || [action isEqualToString:@"neuralHybrid"];
-                BOOL started=ready && (hybrid?
+                BOOL performance=[action isEqualToString:@"neuralPerfVisible"] || [action isEqualToString:@"neuralPerfHeadless"];
+                BOOL started=ready && (performance?
+                    [strongSelf->_neuralCoach startPerformanceWithPresentation:[action isEqualToString:@"neuralPerfVisible"]]:hybrid?
                     [strongSelf->_neuralCoach startHybridDetectionAdaptive:adaptive latest:latest]:tracking?
                     [strongSelf->_neuralCoach startFollowingRelative:relative]:
                     [strongSelf->_neuralCoach startDetectionWithTargetFPS:detectorFPS]);

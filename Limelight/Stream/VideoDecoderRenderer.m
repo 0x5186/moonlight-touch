@@ -83,6 +83,7 @@ extern int ff_isom_write_av1c(AVIOContext *pb, const uint8_t *buf, int size,
     // Drop any late asynchronous callbacks before returning to the standard
     // AVSampleBufferDisplayLayer compressed path on the next keyframe.
     neuralDirectDisabled=YES;
+    _view.neuralSuppressPresentation=NO;
     [self resetNeuralDecoder];
     [self publishNeuralDirectState:NO reason:reason];
 }
@@ -129,6 +130,18 @@ extern int ff_isom_write_av1c(AVIOContext *pb, const uint8_t *buf, int size,
         return;
     }
     if (!frame) return;
+    if (_view.neuralSuppressPresentation && neuralDirectPublished) {
+        // Decoding and geometry stay intact; skip raw sample wrapping, layer
+        // enqueue and presentation only in the explicit visual benchmark.
+        if (!displayLayer.hidden) {
+            [displayLayer flushAndRemoveImage];
+            displayLayer.hidden=YES;
+        }
+        neuralLastOutputTime=CACurrentMediaTime();
+        if (_view.neuralVideoFrameHandler) _view.neuralVideoFrameHandler(frame,displayLayer.frame,sourceTime);
+        CVPixelBufferRelease(frame);
+        return;
+    }
     OSStatus status=noErr;
     if (!neuralRawFormat || !CMVideoFormatDescriptionMatchesImageBuffer(neuralRawFormat,frame)) {
         if (neuralRawFormat) { CFRelease(neuralRawFormat); neuralRawFormat=NULL; }

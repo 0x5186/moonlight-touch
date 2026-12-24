@@ -3,6 +3,7 @@
 #import "NeuralHybridPolicy.h"
 #import "NeuralLatestFramePolicy.h"
 #import "NeuralModelAccess.h"
+#import "NeuralPerformanceDashboard.h"
 #import "NeuralOverlayMath.h"
 #import "NeuralM2Protocol.h"
 #import <CommonCrypto/CommonHMAC.h>
@@ -567,6 +568,9 @@ static void NeuralM2PairTag(NSData *key,const char *label,uint8_t out[32]) {
 - (void)clearLatestFrameLocked;
 - (void)refreshDetectionOverlay;
 - (void)updateDetectionOverlayTimer;
+- (void)endPerformance;
+- (void)refreshPerformanceDashboard;
+- (void)updatePerformanceUI;
 - (void)updateM2Bridge;
 - (void)stopM2Bridge;
 - (void)trackingReleased;
@@ -596,6 +600,12 @@ static NSArray<NSNumber *> *NeuralValidatedPCKeys(id keys) {
     NSString *_decodedVideoReason;
     NeuralDetectionOverlay *_detectionOverlay;
     NSTimer *_detectionOverlayTimer;
+    // Read-only performance mode; never a source of cursor input.
+    BOOL _performanceMode, _performancePresentation;
+    NeuralPerformanceDashboard *_performanceDashboard;
+    NSTimer *_performanceTimer;
+    UILabel *_performanceLabel;
+    void (^_performancePresentationHandler)(BOOL);
     UIButton *_trackingButton;
     BOOL (^_cursorHandler)(CGPoint, BOOL, BOOL);
     // Main-thread state. No tracking is armed by default or on resume.
@@ -678,6 +688,24 @@ static NSArray<NSNumber *> *NeuralValidatedPCKeys(id keys) {
     _detectionOverlay.accessibilityElementsHidden = YES;
     _detectionOverlay.hidden = YES;
     [view addSubview:_detectionOverlay];
+    [_performanceLabel removeFromSuperview];
+    _performanceLabel=[[UILabel alloc] init];
+    _performanceLabel.translatesAutoresizingMaskIntoConstraints=NO;
+    _performanceLabel.numberOfLines=0;
+    _performanceLabel.lineBreakMode=NSLineBreakByCharWrapping;
+    _performanceLabel.textAlignment=NSTextAlignmentCenter;
+    _performanceLabel.font=[UIFont monospacedSystemFontOfSize:13 weight:UIFontWeightMedium];
+    _performanceLabel.textColor=UIColor.whiteColor;
+    _performanceLabel.backgroundColor=[UIColor colorWithWhite:.06 alpha:.84];
+    _performanceLabel.layer.cornerRadius=9;
+    _performanceLabel.clipsToBounds=YES;
+    _performanceLabel.hidden=YES;
+    [view addSubview:_performanceLabel];
+    [NSLayoutConstraint activateConstraints:@[
+        [_performanceLabel.centerXAnchor constraintEqualToAnchor:view.safeAreaLayoutGuide.centerXAnchor],
+        [_performanceLabel.topAnchor constraintEqualToAnchor:view.safeAreaLayoutGuide.topAnchor constant:8],
+        [_performanceLabel.widthAnchor constraintLessThanOrEqualToAnchor:view.safeAreaLayoutGuide.widthAnchor multiplier:.92]
+    ]];
     [_trackingButton removeFromSuperview];
     _trackingButton=[UIButton buttonWithType:UIButtonTypeSystem];
     _trackingButton.translatesAutoresizingMaskIntoConstraints=NO;
@@ -711,7 +739,7 @@ static NSArray<NSNumber *> *NeuralValidatedPCKeys(id keys) {
     [self stopM2Bridge];
     [self trackingReleased];
     // The hybrid experiment is strictly visual, never a cursor source.
-    @synchronized(self) { if (_hybridMode) enabled=NO; }
+    @synchronized(self) { if (_hybridMode || _performanceMode) enabled=NO; }
     _trackingEnabled=enabled;
     _trackingRelative=enabled && relative;
     _trackingButton.accessibilityHint=_trackingRelative?@"Maintenir pour suivre un objet dans la démo 3D plein écran":@"Maintenir pour suivre un objet du bureau distant";
@@ -1026,9 +1054,10 @@ static NSArray<NSNumber *> *NeuralValidatedPCKeys(id keys) {
 - (void)updateDetectionOverlayTimer {
     NSAssert(NSThread.isMainThread, @"Overlay lifecycle must run on main thread");
     [self updateM2Bridge];
+    [self updatePerformanceUI];
     BOOL shouldRun;
     @synchronized (self) {
-        shouldRun = _detectionOverlay && _detectionMode && _wanted && !_paused &&
+        shouldRun = _detectionOverlay && _detectionMode && !_performanceMode && _wanted && !_paused &&
                     _state != NeuralIdle && _state != NeuralStopping;
     }
     if (!shouldRun) {
@@ -1133,7 +1162,7 @@ static NSArray<NSNumber *> *NeuralValidatedPCKeys(id keys) {
 }
 - (void)setPreviewEnabled:(BOOL)enabled {
     @synchronized (self) {
-        _previewEnabled = enabled;
+        _previewEnabled = enabled && !_performanceMode;
         _previewEpoch++;
         _previewImage = nil;
         _lastPreview = 0;
@@ -1176,12 +1205,14 @@ static NSArray<NSNumber *> *NeuralValidatedPCKeys(id keys) {
     [self acceptBuffer:buffer orientation:kCGImagePropertyOrientationUp direct:YES imageRect:rect sourceTime:sourceTime];
 }
 - (void)startWithTargetFPS:(NSUInteger)fps {
+    if (_performanceMode) [self stop];
     [self setTrackingEnabled:NO relative:NO];
     [self startCaptureWithTargetFPS:fps modelURL:nil hybrid:NO adaptive:NO latest:NO];
 }
 
 - (BOOL)startDetectionWithTargetFPS:(NSUInteger)fps {
     NSAssert(NSThread.isMainThread, @"Neural lifecycle must run on main thread");
+    if (_performanceMode) [self stop];
     [self setTrackingEnabled:NO relative:NO];
     NSURL *url = NeuralCurrentModelURL();
     if (!url) {
@@ -1193,6 +1224,7 @@ static NSArray<NSNumber *> *NeuralValidatedPCKeys(id keys) {
 
 - (BOOL)startHybridDetectionAdaptive:(BOOL)adaptive latest:(BOOL)latest {
     NSAssert(NSThread.isMainThread, @"Neural lifecycle must run on main thread");
+    if (_performanceMode) [self stop];
     [self setTrackingEnabled:NO relative:NO];
     BOOL runningReplayKit;
     @synchronized(self) { runningReplayKit=_state==NeuralRunning && !_usingDecodedVideo; }
@@ -1205,6 +1237,101 @@ static NSArray<NSNumber *> *NeuralValidatedPCKeys(id keys) {
     return [self startCaptureWithTargetFPS:60 modelURL:url hybrid:YES adaptive:adaptive latest:latest];
 }
 
+- (NSString *)performanceDashboardAddress { return _performanceDashboard.address; }
+- (void)setPerformancePresentationHandler:(void (^)(BOOL))handler {
+    NSAssert(NSThread.isMainThread,@"Performance lifecycle must run on main thread");
+    _performancePresentationHandler=[handler copy];
+    [self updatePerformanceUI];
+}
+- (BOOL)startPerformanceWithPresentation:(BOOL)presentation {
+    NSAssert(NSThread.isMainThread,@"Performance lifecycle must run on main thread");
+    BOOL runningReplayKit;
+    @synchronized(self) { runningReplayKit=_state==NeuralRunning && !_usingDecodedVideo; }
+    if (!_decodedVideoAvailable || runningReplayKit || (_state!=NeuralIdle && _state!=NeuralRunning)) {
+        _error=@"Performance nécessite VideoToolbox direct. Reconnecte le flux et arrête ReplayKit.";
+        return NO;
+    }
+    NSURL *url=NeuralCurrentModelURL();
+    if (!url) { _error=@"Importe un modèle Core ML dans Neural Studio."; return NO; }
+    if (_state==NeuralRunning) [self stop];
+    [self setTrackingEnabled:NO relative:NO];
+    NeuralPerformanceDashboard *dashboard=[NeuralPerformanceDashboard new];
+    if (![dashboard start]) {
+        _error=@"Tableau Web indisponible : vérifie le Wi-Fi local privé de l’iPhone et l’autorisation réseau local.";
+        return NO;
+    }
+    _performanceDashboard=dashboard;
+    @synchronized(self) {
+        _performanceMode=YES;
+        _performancePresentation=presentation;
+        _previewEnabled=NO;
+        _previewEpoch++;
+        _previewImage=nil;
+    }
+    if (![self startCaptureWithTargetFPS:60 modelURL:url hybrid:NO adaptive:NO latest:NO]) {
+        [self endPerformance]; return NO;
+    }
+    [self updatePerformanceUI];
+    return YES;
+}
+- (void)endPerformance {
+    @synchronized(self) { _performanceMode=NO; _performancePresentation=YES; }
+    [_performanceTimer invalidate]; _performanceTimer=nil;
+    [_performanceDashboard stop]; _performanceDashboard=nil;
+    _performanceLabel.hidden=YES;
+    if (_performancePresentationHandler) _performancePresentationHandler(NO);
+}
+- (void)refreshPerformanceDashboard {
+    NSAssert(NSThread.isMainThread,@"Dashboard samples main-thread session state");
+    if (!_performanceDashboard) return;
+    NSMutableDictionary *snapshot=[NSMutableDictionary dictionary];
+    @synchronized(self) {
+        if (!_performanceMode) return;
+        NSUInteger effective=NeuralEffectiveFPS(_target);
+        BOOL live=_wanted && !_paused && _state==NeuralRunning && _usingDecodedVideo && effective>0;
+        NSString *status=live?(_detectorError?@"Erreur Core ML":@"Analyse active"):@"Analyse en pause";
+        if (!effective) status=@"Température critique · analyse suspendue";
+        BOOL fresh=live && _detectorLastSuccess>0 && CACurrentMediaTime()-_detectorLastSuccess<=.5;
+        if (live && !fresh && !_detectorError) status=@"En attente d’images récentes";
+        snapshot[@"status"]=status;
+        snapshot[@"presentation"]=@(_performancePresentation);
+        BOOL receiving=live && _lastReceived>0 && CACurrentMediaTime()-_lastReceived<=1.0;
+        snapshot[@"capture"]=@(receiving && _receivedDuration>0?_receivedIntervals/_receivedDuration:0);
+        snapshot[@"fps"]=@(fresh && _detectorIntervalSum>0?_detectorIntervals/_detectorIntervalSum:0);
+        snapshot[@"ms"]=@(_detectorRuns?_detectorDuration*1000.0/_detectorRuns:0);
+        snapshot[@"age"]=@(_detectorRuns?_detectorEndToEndSum/_detectorRuns:0);
+        snapshot[@"runs"]=@(_detectorRuns);
+        snapshot[@"drops"]=@(_busyDrops+_cadenceDrops+_detectorStaleDrops);
+        snapshot[@"errors"]=@(_detectorErrors);
+        // A diagnostic schematic at 1 Hz, not a cursor/continuous input feed.
+        NSMutableArray *boxes=[NSMutableArray array];
+        if (fresh) for (NeuralDetectedObject *object in _detectorObservations) {
+            if (boxes.count>=16) break;
+            CGRect r=object.boundingBox;
+            if (!isfinite(r.origin.x)||!isfinite(r.origin.y)||!isfinite(r.size.width)||!isfinite(r.size.height)||CGRectIsEmpty(r)) continue;
+            [boxes addObject:@[@(r.origin.x),@(r.origin.y),@(r.size.width),@(r.size.height)]];
+        }
+        snapshot[@"boxes"]=boxes;
+    }
+    [_performanceDashboard publish:snapshot];
+    _performanceLabel.text=[NSString stringWithFormat:@"Neural Performance · %@ · %.1f IPS\n%@\n%@",[snapshot[@"presentation"] boolValue]?@"rendu A":@"sans rendu B",[snapshot[@"fps"] doubleValue],snapshot[@"status"],_performanceDashboard.address?:@""];
+}
+- (void)updatePerformanceUI {
+    BOOL running=_performanceMode && _wanted && !_paused && _state==NeuralRunning && _decodedVideoAvailable;
+    if (_performancePresentationHandler) _performancePresentationHandler(NeuralPerformanceSuppress(_performanceMode,running,_decodedVideoAvailable,_performancePresentation,_trackingEnabled));
+    if (!_performanceMode) { _performanceLabel.hidden=YES; return; }
+    _performanceLabel.hidden=!running;
+    if (running) [_performanceLabel.superview bringSubviewToFront:_performanceLabel];
+    if (!_performanceTimer) {
+        __weak MoonlightNeuralCoach *weakSelf=self;
+        _performanceTimer=[NSTimer timerWithTimeInterval:1 repeats:YES block:^(NSTimer *timer) {
+            MoonlightNeuralCoach *coach=weakSelf;
+            if (coach) [coach refreshPerformanceDashboard]; else [timer invalidate];
+        }];
+        [NSRunLoop.mainRunLoop addTimer:_performanceTimer forMode:NSRunLoopCommonModes];
+    }
+    [self refreshPerformanceDashboard];
+}
 - (NSString *)captureError { return _error; }
 
 - (BOOL)startFollowingRelative:(BOOL)relative {
@@ -1334,6 +1461,7 @@ static NSArray<NSNumber *> *NeuralValidatedPCKeys(id keys) {
     NSAssert(NSThread.isMainThread, @"Neural lifecycle must run on main thread");
     [self cancelM2Pairing];
     [self stopM2Bridge];
+    [self endPerformance];
     _wanted = NO;
     _trackingEnabled=NO;
     _trackingRelative=NO;
@@ -1394,7 +1522,10 @@ static NSArray<NSNumber *> *NeuralValidatedPCKeys(id keys) {
     CGRect detectorROI=CGRectMake(0,0,1,1);
     @synchronized (self) {
         if (!_accepting || _paused || direct!=_usingDecodedVideo) return;
-        if (pending && (!_hybridLatest || expectedGeneration!=_generation)) return;
+        // The performance-only detector may use the same one-slot bounded
+        // scheduling as V0.17; existing follow modes are not changed.
+        BOOL latestMode=_hybridLatest || _performanceMode;
+        if (pending && (!latestMode || expectedGeneration!=_generation)) return;
         if (pending && _busy) { _busyDrops++; _latestExpired++; return; } // A newer live frame won the race.
         if (!isfinite(sourceTime) || sourceTime>now || now-sourceTime>.35) { _detectorStaleDrops++; return; }
         NSUInteger effective = NeuralEffectiveFPS(_target);
@@ -1417,7 +1548,7 @@ static NSArray<NSNumber *> *NeuralValidatedPCKeys(id keys) {
             _received++;
             _lastReceived = now;
             // Do not advance the cadence for a frame that has not entered the worker.
-            if (_hybridLatest && direct && effective==60 && _busy) {
+            if (latestMode && direct && effective==60 && _busy) {
                 if (NeuralLatestFrameShouldReplace(now,sourceTime,_latestLastSubmitted,_latestBuffer?_latestSourceTime:0)) {
                     if (_latestBuffer) {
                         CVPixelBufferRelease(_latestBuffer);
@@ -1434,15 +1565,17 @@ static NSArray<NSNumber *> *NeuralValidatedPCKeys(id keys) {
                 return;
             }
         }
-        if (_hybridLatest && !NeuralLatestFrameFresh(now,sourceTime,_latestLastSubmitted)) {
+        if (latestMode && !NeuralLatestFrameFresh(now,sourceTime,_latestLastSubmitted)) {
             _latestExpired++;
             _detectorStaleDrops++;
             return;
         }
         if (pending && effective!=60) { _latestExpired++; return; }
-        if (!NeuralCadenceAccept(&_cadence,now,(unsigned int)effective)) { _cadenceDrops++; return; }
+        // As-fast-as-source in Performance only. Thermal/low-power 15 FPS
+        // still uses the normal cadence gate; critical state returned above.
+        if (!NeuralPerformanceUnpaced(_performanceMode,direct,(unsigned)effective) && !NeuralCadenceAccept(&_cadence,now,(unsigned int)effective)) { _cadenceDrops++; return; }
         if (_busy) { _busyDrops++; return; }
-        if (_hybridLatest) {
+        if (latestMode) {
             _latestLastSubmitted=sourceTime;
             if (pending) {
                 _latestConsumed++;
@@ -1738,6 +1871,8 @@ static NSArray<NSNumber *> *NeuralValidatedPCKeys(id keys) {
 }
 
 - (void)dealloc {
+    [_performanceTimer invalidate];
+    [_performanceDashboard stop];
     if (_latestBuffer) CVPixelBufferRelease(_latestBuffer);
     _m2PairSession.cancelled=YES;
     _m2Session.cancelled=YES;
@@ -1754,6 +1889,7 @@ static NSArray<NSNumber *> *NeuralValidatedPCKeys(id keys) {
         NSMutableString *report = [NSMutableString stringWithFormat:
             @"%@ • cible %lu i/s • plafond actuel %lu i/s", status, (unsigned long)_target, (unsigned long)effective];
         [report appendFormat:@"\nMode actuel : %@", !_wanted?@"arrêté":(_hybridMode?(_hybridLatest?@"Hybride fixe · dernière image":(_hybridAdaptive?@"Hybride adaptatif YOLO + Vision":@"Hybride YOLO + Vision")):(_detectionMode?@"Détection YOLO":@"Analyse vidéo"))];
+        if (_performanceMode) [report appendFormat:@"\nPerformance : %@ • cadence source si état thermique normal, protections actives.",_performancePresentation?@"rendu A":@"sans rendu B"];
         NSString *source=_wanted?(_usingDecodedVideo?@"VideoToolbox direct":@"ReplayKit"):@"analyse arrêtée";
         [report appendFormat:@"\nSource : %@ • décodeur : %@",source,_decodedVideoReason?:(_directRequestedForSession?@"direct en attente":@"standard")];
         if (_error) [report appendFormat:@"\nCapture : %@", _error];

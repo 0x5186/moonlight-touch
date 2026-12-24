@@ -36,6 +36,8 @@
 // Called on the main thread with a borrowed decoded frame and its video rect.
 @property(nonatomic,copy) void (^neuralVideoFrameHandler)(CVPixelBufferRef buffer, CGRect videoRect, double sourceTime);
 @property(nonatomic,copy) void (^neuralVideoStateHandler)(BOOL available, NSString *reason);
+// Main-thread only: skip presentation for an explicit, read-only benchmark.
+@property(atomic) BOOL neuralSuppressPresentation;
 - (void) updateCursorLocation:(CGPoint)location isMouse:(BOOL)isMouse;
 // Absolute desktop pointer only. Reject points outside the video area.
 - (BOOL)sendNeuralCursorPoint:(CGPoint)location;

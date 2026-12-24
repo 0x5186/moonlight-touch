@@ -1,5 +1,17 @@
 # Moonlight Neural — prototype 0.17 (iOS)
 
+## V0.18 beta: read-only Neural Performance A/B
+
+For a personal desktop or your own visual demo, enable VideoToolbox direct before connecting, import the same Core ML model, and select **Neural Performance · Benchmark A** (video presentation on) or **Benchmark B** (video presentation skipped). A and B use identical pure Core ML inference, the source cadence when thermal state permits, a single worker and at most one recent waiting frame; no ReplayKit fallback. Thermal/Low Power Mode caps and critical suspension are unchanged. Existing detection and cursor modes retain their original settings. The model loader already uses `MLComputeUnitsAll`; V0.18 does not change model weights, compute-unit configuration, mouse bindings or any input behavior.
+
+Both benchmarks suppress the on-phone per-frame detection overlay and show a small diagnostic label instead. Only B also skips construction and enqueueing of the decoded raw display sample. Decoding continues, so this is not a reduction in network bitrate. A pause, stop, app leaving foreground or decoder failure restores the standard video presentation and stops or pauses the benchmark. A disconnect ends the session.
+
+The label shows an ephemeral, private Wi-Fi URL. Open the complete address in a PC browser on the same subnet; the Neural menu can copy it. Use only a trusted LAN: HTTP is not encrypted, the random session token is secret, and the listener is not intended for port forwarding or Internet exposure. No host companion script is required. The browser displays metrics and a schematic of the most recent detections sampled once a second (no video pixels or recording). Its pause button changes only the browser view. There are no input, cursor, or remote mutation routes; it is not an overlay on the original PC application. Inference is started/stopped locally on the phone.
+
+Run A and B for 60 seconds each on the same personal desktop scene, same model, ROI, source resolution and bitrate, with the PC script off. Compare actual YOLO IPS, mean inference ms, reception-to-finish ms, dropped images, errors, phone temperature and stream fluidity. The reception-to-finish measure excludes host/network capture latency. Browser snapshots are coarse diagnostic samples, not a 60 Hz feedback channel. Do not compare the read-only V0.18 benchmark to an automated control mode. Stop analysis on the iPhone to invalidate the dashboard address.
+
+The LAN/request and performance-mode gating logic is covered by `tests/NeuralDashboardPolicyTests.c`. On-device iOS testing is still needed for the direct decoder, rendering suppression and local Wi-Fi access.
+
 
 ## V0.17 beta: latest-frame scheduling comparison
 

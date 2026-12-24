@@ -49,6 +49,8 @@ jobs:
       - name: Test Neural cadence
         run: |
           cc -std=c11 -Wall -Wextra -Werror tests/NeuralCadenceTests.c -o "${RUNNER_TEMP}/neural-cadence-test"
+          cc -std=c11 -Wall -Wextra -Werror tests/NeuralDashboardPolicyTests.c -o "${RUNNER_TEMP}/neural-dashboard-test"
+          "${RUNNER_TEMP}/neural-dashboard-test"
           "${RUNNER_TEMP}/neural-cadence-test"
 
       - name: Test Neural overlay geometry
