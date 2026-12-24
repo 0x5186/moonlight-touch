@@ -1,5 +1,9 @@
-# Moonlight Neural — prototype 0.14 (iOS)
+# Moonlight Neural — prototype 0.16 (iOS)
 
+
+## V0.16 beta: adaptive visual refresh comparison
+
+The existing fixed 100 ms hybrid mode remains available. The separate adaptive mode can extend Vision-only estimates to at most 200 ms after a real YOLO detection, after consecutive high-confidence results with no abrupt box-area change. Lower confidence or geometry changes shorten the interval; uncertainty clears the estimate. Both modes are read-only and direct-video-only. Compare visual cadence, actual detections, Vision errors, and the number of frames exceeding the 100 ms reference, using the same model, source and personal desktop scene. A longer interval may delay new-object discovery or drift; it does not guarantee improved performance.
 
 ## V0.15 beta: read-only YOLO + Vision comparison
 

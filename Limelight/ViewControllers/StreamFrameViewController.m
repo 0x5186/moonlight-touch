@@ -366,7 +366,7 @@ typedef NS_ENUM(NSInteger, TouchMenuPage) {
 
 // The menu and the stream controller must agree on every analysis action.
 static BOOL NeuralIsDetectionAction(NSString *action) {
-    return [action isEqualToString:@"neuralHybrid"] || [action isEqualToString:@"neuralDetect30"] ||
+    return [action isEqualToString:@"neuralHybrid"] || [action isEqualToString:@"neuralHybridAdaptive"] || [action isEqualToString:@"neuralDetect30"] ||
            [action isEqualToString:@"neuralDetect15"] || [action isEqualToString:@"neuralDetect60"] ||
            [action isEqualToString:@"neuralTrack30"] || [action isEqualToString:@"neuralRelative30"];
 }
@@ -411,11 +411,12 @@ static BOOL NeuralIsDetectionAction(NSString *action) {
     if (self.page==TouchMenuNeural) {
         BOOL preview=[self.neuralCoach isPreviewEnabled];
         return @[
-            [self group:@"Détection Core ML · V0.15.1 bêta" rows:@[
+            [self group:@"Détection Core ML · V0.16 bêta" rows:@[
                 [self item:@"neuralDetect30" title:@"Activer la détection · 30 i/s" detail:@"Utilise le modèle importé dans Neural Studio. Rectangles et mesures en direct, sans envoyer de commandes au PC." kind:@"link"],
                 [self item:@"neuralDetect15" title:@"Activer la détection · 15 i/s" detail:@"Mode de test à charge réduite. Cadence réelle variable." kind:@"link"],
                 [self item:@"neuralDetect60" title:@"Détection expérimentale · 60 i/s" detail:@"Affichage des objets uniquement. Mesure la cadence maximale sans changer les contrôles." kind:@"link"],
-                [self item:@"neuralHybrid" title:@"Hybride YOLO + Vision · bêta" detail:@"Décodeur direct requis. Vert : détection YOLO ; bleu pointillé : suivi Vision. Lecture seule, jusqu’à 60 i/s visuelles." kind:@"link"]]],
+                [self item:@"neuralHybrid" title:@"Hybride YOLO + Vision · fixe" detail:@"Version de référence, fenêtre de 100 ms. Lecture seule." kind:@"link"],
+                [self item:@"neuralHybridAdaptive" title:@"Hybride YOLO + Vision · adaptatif" detail:@"Décodeur direct requis, fenêtre adaptative jusqu’à 200 ms. Lecture seule ; vert = YOLO, bleu pointillé = Vision." kind:@"link"]]],
             [self group:@"Source vidéo · bêta" rows:@[
                 [self item:@"neuralDirectToggle" title:[NSUserDefaults.standardUserDefaults boolForKey:@"NeuralDirectDecoder"]?@"Décodeur direct : activé au prochain stream":@"Décodeur direct : désactivé" detail:@"VideoToolbox local (H.264 / HEVC SDR). Déconnecte puis reconnecte le stream pour appliquer. ReplayKit reste disponible." kind:@"link"]]],
             [self group:@"Zone de détection" rows:@[
@@ -438,7 +439,7 @@ static BOOL NeuralIsDetectionAction(NSString *action) {
                 [self item:@"neural30" title:@"Démarrer / passer à 30 i/s" detail:@"Mode recommandé. Capture de l’écran de Moonlight après autorisation iOS." kind:@"link"],
                 [self item:@"neural60" title:@"Démarrer / passer à 60 i/s" detail:@"Mode performance expérimental. Cadence réelle variable." kind:@"link"],
                 [self item:@"neuralStop" title:@"Arrêter l’analyse et la détection" detail:@"Libère la capture. Aucun enregistrement ni envoi de vidéo." kind:@"danger"]]],
-            [self group:@"Diagnostic" rows:@[[self item:@"neuralReport" title:@"Mesures de la session · V0.15.1" detail:[self.neuralCoach report] kind:@"info"]]],
+            [self group:@"Diagnostic" rows:@[[self item:@"neuralReport" title:@"Mesures de la session · V0.16" detail:[self.neuralCoach report] kind:@"info"]]],
             [self group:@"Aperçu local" rows:@[
                 [self item:@"neuralPreviewToggle" title:preview?@"Désactiver l’aperçu":@"Activer l’aperçu" detail:@"Une miniature en niveaux de gris en mémoire, sans sauvegarde. Désactivée par défaut." kind:@"link"],
                 [self item:@"neuralPreviewImage" title:@"Dernière image analysée" detail:preview?@"Après activation, reprends le jeu quelques secondes puis reviens ici. L’image est figée pendant le menu.":@"Active l’aperçu pour vérifier le contenu effectivement capturé." kind:@"info"]]]
@@ -1398,8 +1399,10 @@ static BOOL NeuralIsDetectionAction(NSString *action) {
                 BOOL tracking=[action isEqualToString:@"neuralTrack30"] || relative;
                 BOOL ready = strongSelf->_neuralStreamReady && UIApplication.sharedApplication.applicationState==UIApplicationStateActive;
                 NSUInteger detectorFPS=[action isEqualToString:@"neuralDetect60"]?60:([action isEqualToString:@"neuralDetect15"]?15:30);
-                BOOL started=ready && ([action isEqualToString:@"neuralHybrid"]?
-                    [strongSelf->_neuralCoach startHybridDetection]:tracking?
+                BOOL adaptive=[action isEqualToString:@"neuralHybridAdaptive"];
+                BOOL hybrid=adaptive || [action isEqualToString:@"neuralHybrid"];
+                BOOL started=ready && (hybrid?
+                    [strongSelf->_neuralCoach startHybridDetectionAdaptive:adaptive]:tracking?
                     [strongSelf->_neuralCoach startFollowingRelative:relative]:
                     [strongSelf->_neuralCoach startDetectionWithTargetFPS:detectorFPS]);
                 if (!started) {
