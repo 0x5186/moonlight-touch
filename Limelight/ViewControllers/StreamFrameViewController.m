@@ -418,8 +418,8 @@ static BOOL NeuralIsDetectionAction(NSString *action) {
                 [self item:@"neuralHybrid" title:@"Hybride YOLO + Vision · fixe" detail:@"Version de référence, fenêtre de 100 ms. Lecture seule." kind:@"link"],
                 [self item:@"neuralHybridLatest" title:@"Hybride fixe · dernière image" detail:@"Test de cadence : garde une image récente au maximum pendant l’analyse. Lecture seule." kind:@"link"],
                 [self item:@"neuralHybridAdaptive" title:@"Hybride YOLO + Vision · adaptatif" detail:@"Décodeur direct requis, fenêtre adaptative jusqu’à 200 ms. Lecture seule ; vert = YOLO, bleu pointillé = Vision." kind:@"link"]]],
-            [self group:@"Prévision visuelle · diagnostic" rows:@[
-                [self slider:@"NeuralVisualForecastMS" title:@"Anticipation" detail:@"0 = désactivée. Rectangle violet prédit sur un objet isolé, uniquement en détection classique. N’envoie aucun mouvement." min:0 max:150 step:10 fallback:0 unit:@" ms"]]],
+            [self group:@"Prévision · détection et suivi 3D" rows:@[
+                [self slider:@"NeuralVisualForecastMS" title:@"Anticipation" detail:@"En suivi relatif 3D, la caméra suit le centre du rectangle violet. Sans prévision ou à 0 ms, elle suit la détection." min:0 max:150 step:10 fallback:40 unit:@" ms"]]],
             [self group:@"Source vidéo · bêta" rows:@[
                 [self item:@"neuralDirectToggle" title:[NSUserDefaults.standardUserDefaults boolForKey:@"NeuralDirectDecoder"]?@"Décodeur direct : activé au prochain stream":@"Décodeur direct : désactivé" detail:@"VideoToolbox local (H.264 / HEVC SDR). Déconnecte puis reconnecte le stream pour appliquer. ReplayKit reste disponible." kind:@"link"]]],
             [self group:@"Zone de détection" rows:@[

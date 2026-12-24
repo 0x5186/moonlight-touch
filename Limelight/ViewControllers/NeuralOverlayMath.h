@@ -93,8 +93,7 @@ static inline bool NeuralRectCanContinue(NeuralOverlayRect previous, NeuralOverl
         (overlap>=.10 || NeuralRectCenterDistanceSquared(previous,next)<=maxShift*maxShift);
 }
 
-// Read-only motion preview: a future box outline for a single object in
-// consecutive diagnostic frames. Never use an estimated box for pointer input.
+// Predict from two measurements of the same object.
 // Short horizon, no extrapolation across cuts, gaps, or outside the image.
 static inline bool NeuralVisualBoxValid(NeuralOverlayRect r) {
     return isfinite(r.x) && isfinite(r.y) && isfinite(r.width) && isfinite(r.height) &&
@@ -118,6 +117,11 @@ static inline bool NeuralVisualProjectBox(NeuralOverlayRect previous, NeuralOver
     if (!NeuralVisualBoxValid(estimate)) return false;
     *future=estimate;
     return true;
+}
+
+static inline NeuralOverlayRect NeuralTrackingTarget(NeuralOverlayRect measured,
+        NeuralOverlayRect forecast, bool relative) {
+    return relative && NeuralVisualBoxValid(forecast) ? forecast : measured;
 }
 
 // A missed observation pauses input without ending the user's hold.

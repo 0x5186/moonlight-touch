@@ -115,6 +115,10 @@ int main(void) {
     NeuralOverlayRect before={.30,.40,.15,.15}, after={.32,.41,.15,.15};
     assert(NeuralVisualProjectBox(before,after,.04,40,&future));
     assert(near(future.x,.34) && near(future.y,.42));
+    NeuralOverlayRect target=NeuralTrackingTarget(after,future,true);
+    assert(near(target.x,.34) && near(target.y,.42));
+    assert(near(NeuralTrackingTarget(after,future,false).x,after.x));
+    assert(near(NeuralTrackingTarget(after,(NeuralOverlayRect){0},true).x,after.x));
     assert(NeuralVisualProjectBox(after,before,.04,40,&future));
     assert(near(future.x,.28) && near(future.y,.39));
     assert(!NeuralVisualProjectBox(before,after,.04,0,&future));

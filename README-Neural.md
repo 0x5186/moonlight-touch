@@ -3,7 +3,7 @@
 
 ## V0.20 — native visual forecast experiment (based on V0.17)
 
-No web dashboard. In the native Neural menu, set **Prévision visuelle · diagnostic → Anticipation** (0–150 ms; 0 disables it). Start standard read-only detection at 30 or 60 IPS on a personal test scene. With one confident, consistently detected object, the green box is measured and a dashed violet outline indicates a short forecast in the image. An empty, ambiguous, stale or incompatible frame clears it. Compare both motion directions and abrupt stops. This is a visual diagnostic only: it is disabled in follow and hybrid modes and does not change the existing camera, cursor, or shortcut behavior. Image motion includes camera motion; this is not a measured world-space velocity or an end-to-end latency correction.
+In **Prévision · détection et suivi 3D → Anticipation**, choose 0–150 ms (default 40 ms, 0 disables prediction). In relative 3D mode, hold **Suivre** to steer toward the dashed violet forecast of the locked object. The first sample and frames without a reliable forecast use the measured center. Missing detections send no movement. Release resets forecast history. Absolute cursor tracking still uses measurements. Standard detection previews a single object's forecast without moving the camera. Hybrid mode has no forecast. Image motion includes camera motion; this is not a measured world-space velocity or an end-to-end latency correction.
 
 ## V0.17 beta: latest-frame scheduling comparison
 
