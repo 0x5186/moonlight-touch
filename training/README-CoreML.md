@@ -1,5 +1,14 @@
 # Moonlight Neural — entraînement local et export Core ML
 
+## Comparaison FP16 / export à poids 8 bits
+
+```bash
+bash training/train_wsl.sh --export-only /chemin/vers/best.pt --export-int8 --imgsz 416 --output /chemin/vers/Neural-results-INT8
+```
+
+Le mode `--export-int8` est limité à un checkpoint local de confiance. Il ne lance aucun entraînement et convertit une copie temporaire des poids. Le modèle FP16 existant n'est pas touché. Le paquet `Humanoid-INT8.mlpackage` et son ZIP de transfert `Humanoid-INT8-model.zip` sont publiés seulement si le format NMS, la résolution et la présence d'opérations de décompression des poids sont vérifiés. Il s'agit de compression des poids (palettisation chez Ultralytics), et non d'une garantie de calcul entier ou d'accélération. Mesure la latence et la précision sur l'iPhone avec les mêmes images indépendantes, mêmes paramètres et même mode visuel. Conserve une copie de l'ancien paquet pour le réimporter si nécessaire.
+
+
 Ce parcours entraîne un détecteur mono-classe YOLO11n (par défaut) ou YOLO11m sur tes propres captures annotées, pour l'analyse d'images fixes dans Neural Studio V0.4. Il ne modifie pas les commandes, ne traite pas la partie en direct et n'utilise pas d'images intégrées à ce dépôt.
 
 ## 1. Préparer tes annotations

@@ -9,7 +9,7 @@ from types import SimpleNamespace as NS
 import zipfile
 
 from PIL import Image
-from train_coreml import coco_box_to_yolo, prepare_dataset, export_detector, regroup_converted_images, verify_coreml_labels, backup_resume_checkpoint, main
+from train_coreml import coco_box_to_yolo, prepare_dataset, export_detector, regroup_converted_images, verify_coreml_labels, backup_resume_checkpoint, coreml_compression_ops, main
 
 
 def make_zip(path, *, category='humanoid', bad_box=False, rounding_box=False, duplicate=False, aug_overlap=False, shared_variants=False, traversal=False):
@@ -246,6 +246,54 @@ class ExportOrchestrationTests(unittest.TestCase):
             with zipfile.ZipFile(output/'Humanoid-model.zip') as archive:
                 self.assertIn('Humanoid.mlpackage/Manifest.json',archive.namelist())
                 self.assertFalse(any('best.pt' in n for n in archive.namelist()))
+    def test_int8_export_isolated_and_verified(self):
+        for compressed in (True, False):
+            with self.subTest(compressed=compressed), tempfile.TemporaryDirectory() as root:
+                root=Path(root); checkpoint=root/'best.pt'; checkpoint.write_bytes(b'original')
+                original=root/'best.mlpackage'; original.mkdir(); (original/'Manifest.json').write_text('original')
+                output=root/'output'; output.mkdir()
+                seen=[]
+                class FakeYOLO:
+                    def __init__(self, path):
+                        self.path=Path(path); self.names={0:'humanoid'}
+                        seen.append(self.path)
+                        assert self.path != checkpoint and self.path.read_bytes()==b'original'
+                    def export(self, **kwargs):
+                        assert kwargs == dict(format='coreml',nms=True,imgsz=416,batch=1,device='cpu',int8=True)
+                        exported=self.path.with_suffix('.mlpackage')
+                        exported.mkdir(); (exported/'Manifest.json').write_text('compressed')
+                        return str(exported)
+                validation={'nms':True,'image_size':[416,416],'compression_ops':{'constexpr_lut_to_dense':1} if compressed else {}}
+                with patch('train_coreml.local_ultralytics',return_value=FakeYOLO), patch('train_coreml.verify_coreml',return_value=validation):
+                    if compressed:
+                        export_detector(checkpoint,output,416,int8=True)
+                        self.assertTrue((output/'Humanoid-INT8.mlpackage/Manifest.json').is_file())
+                        with zipfile.ZipFile(output/'Humanoid-INT8-model.zip') as archive:
+                            self.assertIn('Humanoid-INT8.mlpackage/Manifest.json',archive.namelist())
+                            self.assertFalse(any(n.endswith('.pt') for n in archive.namelist()))
+                    else:
+                        with self.assertRaisesRegex(ValueError,'Aucune compression'):
+                            export_detector(checkpoint,output,416,int8=True)
+                        self.assertFalse((output/'Humanoid-INT8.mlpackage').exists())
+                self.assertEqual(checkpoint.read_bytes(),b'original')
+                self.assertEqual((original/'Manifest.json').read_text(),'original')
+                self.assertFalse(seen[0].exists())
+
+    def test_compression_operator_traversal(self):
+        from types import SimpleNamespace as NS
+        def block(*ops):
+            return NS(operations=[NS(type=kind,blocks=children) for kind,children in ops])
+        ml=NS(WhichOneof=lambda _: 'mlProgram',mlProgram=NS(functions={'main':NS(block_specializations={
+            'CoreML5':block(('constexpr_lut_to_dense',[]),('cond',[block(('constexpr_affine_dequantize',[]))]),('const',[]))
+        })}))
+        pipeline=NS(WhichOneof=lambda _: 'pipeline',pipeline=NS(models=[ml]))
+        self.assertEqual(coreml_compression_ops(pipeline),{'constexpr_lut_to_dense':1,'constexpr_affine_dequantize':1})
+
+    def test_int8_requires_export_only(self):
+        with patch.object(sys,'argv',['train_coreml.py','own-images.zip','--export-int8']), self.assertRaises(SystemExit) as error:
+            main()
+        self.assertEqual(error.exception.code,2)
+
     def test_export_rejects_nonhumanoid_checkpoint(self):
         with tempfile.TemporaryDirectory() as root:
             root=Path(root); checkpoint=root/'best.pt'; checkpoint.write_bytes(b'fake checkpoint')

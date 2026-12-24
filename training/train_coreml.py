@@ -250,6 +250,23 @@ def model_steps(spec):
             yield from model_steps(child)
 
 
+def coreml_compression_ops(spec):
+    """Count serialized weight-decompression operators, including pipeline stages."""
+    kinds = collections.Counter()
+    def visit(block):
+        for op in block.operations:
+            if op.type in ('constexpr_lut_to_dense', 'constexpr_affine_dequantize', 'constexpr_blockwise_shift_scale'):
+                kinds[op.type] += 1
+            for child in op.blocks:
+                visit(child)
+    for stage in model_steps(spec):
+        if stage.WhichOneof('Type') == 'mlProgram':
+            for function in stage.mlProgram.functions.values():
+                for block in function.block_specializations.values():
+                    visit(block)
+    return dict(kinds)
+
+
 def coreml_confidence_width(features, name):
     """Return a fixed confidence-channel dimension, including shape ranges."""
     feature = next((f for f in features if f.name == name), None)
@@ -285,7 +302,8 @@ def verify_coreml(package):
     """Check exported metadata without requiring an Apple runtime on Linux."""
     import coremltools as ct
     spec = ct.models.MLModel(str(package), skip_model_load=True).get_spec()
-    require(any(i.type.WhichOneof('Type') == 'imageType' for i in spec.description.input), 'Le modèle Core ML ne possède pas d’entrée image.')
+    image = next((i.type.imageType for i in spec.description.input if i.type.WhichOneof('Type') == 'imageType'), None)
+    require(image is not None, 'Le modèle Core ML ne possède pas d’entrée image.')
     outputs = {o.name for o in spec.description.output}
     require({'confidence', 'coordinates'} <= outputs, 'Sorties Core ML incompatibles : confidence/coordinates absentes.')
     nms = [s for s in model_steps(spec) if s.WhichOneof('Type') == 'nonMaximumSuppression']
@@ -294,6 +312,7 @@ def verify_coreml(package):
     if padding:
         require(coreml_confidence_width(spec.description.output, 'confidence') == 80, 'Sortie confidence du pipeline incohérente avec le remplissage.')
     return {'image_input': True, 'outputs': sorted(outputs), 'nms': True, 'class': CLASS_NAME, 'padding_labels': padding,
+            'image_size': [image.width, image.height], 'compression_ops': coreml_compression_ops(spec),
             'note': 'Vérification du format uniquement; Neural Studio doit encore compiler et tester le modèle.'}
 
 
@@ -306,20 +325,44 @@ def local_ultralytics(output):
     return YOLO
 
 
-def export_detector(checkpoint, output, imgsz):
-    YOLO = local_ultralytics(output)
+def export_detector(checkpoint, output, imgsz, int8=False):
     checkpoint = Path(checkpoint).resolve()
     require(checkpoint.is_file(), f'Checkpoint manquant : {checkpoint}')
-    require(not (output/'Humanoid.mlpackage').exists(), 'Un modèle existe déjà dans ce dossier.')
+    if int8:
+        # Ultralytics writes the export alongside the checkpoint. Work on a
+        # private copy so neither the original checkpoint nor its FP16 export
+        # can be overwritten, even if conversion fails.
+        with tempfile.TemporaryDirectory(prefix='neural-int8-', dir=output) as tmp:
+            copy = Path(tmp)/'best.pt'
+            shutil.copy2(checkpoint, copy)
+            return export_detector_package(copy, output, imgsz, int8=True)
+    return export_detector_package(checkpoint, output, imgsz, int8=False)
+
+
+def export_detector_package(checkpoint, output, imgsz, int8):
+    YOLO = local_ultralytics(output)
+    stem = 'Humanoid-INT8' if int8 else 'Humanoid'
+    package = output/f'{stem}.mlpackage'
+    pending = output/f'{stem}.pending.mlpackage'
+    require(not package.exists() and not pending.exists(), 'Un modèle existe déjà dans ce dossier.')
     detector = YOLO(str(checkpoint))
     names = detector.names
     require((list(names.values()) if isinstance(names, dict) else list(names)) == [CLASS_NAME], 'Le checkpoint ne correspond pas à la classe humanoid.')
-    exported = Path(detector.export(format='coreml', nms=True, imgsz=imgsz, batch=1, device='cpu')).resolve()
+    export_args = dict(format='coreml', nms=True, imgsz=imgsz, batch=1, device='cpu')
+    # Ultralytics Core ML int8 is weight compression, usually 8-bit palettes;
+    # it is not a promise of integer activation compute or lower latency.
+    if int8:
+        export_args['int8'] = True
+    exported = Path(detector.export(**export_args)).resolve()
     require(exported.is_dir() and exported.suffix == '.mlpackage', f'Export Core ML inattendu : {exported}')
     validation = verify_coreml(exported)
-    require(sum(p.stat().st_size for p in exported.rglob('*') if p.is_file()) <= 150*1024**2, 'Le paquet dépasse la limite de 150 Mio de Neural Studio.')
-    package = output/'Humanoid.mlpackage'
-    pending = output/'Humanoid.pending.mlpackage'
+    size_bytes = sum(p.stat().st_size for p in exported.rglob('*') if p.is_file())
+    require(size_bytes <= 150*1024**2, 'Le paquet dépasse la limite de 150 Mio de Neural Studio.')
+    if int8:
+        require(validation.get('image_size') == [imgsz, imgsz], 'La résolution du modèle compressé ne correspond pas à la demande.')
+        require(bool(validation.get('compression_ops')), 'Aucune compression de poids détectée : export INT8 refusé.')
+    validation.update({'requested_export': 'int8_weights' if int8 else 'default_fp16', 'package_bytes': size_bytes,
+                       'note': 'Format vérifié seulement : précision et vitesse non mesurées sur iPhone.'})
     try:
         shutil.copytree(exported, pending)
         pending.rename(package)
@@ -327,7 +370,7 @@ def export_detector(checkpoint, output, imgsz):
         shutil.rmtree(pending, ignore_errors=True)
         raise
     (output/'coreml-validation.json').write_text(json.dumps(validation, ensure_ascii=False, indent=2)+'\n', encoding='utf-8')
-    transfer = shutil.make_archive(str(output/'Humanoid-model'), 'zip', root_dir=output, base_dir=package.name)
+    transfer = shutil.make_archive(str(output/f'{stem}-model'), 'zip', root_dir=output, base_dir=package.name)
     print(f'\nModèle : {package}\nArchive de transfert vers Fichiers : {transfer}', flush=True)
 
 
@@ -427,8 +470,11 @@ def main():
     parser.add_argument('--prepare-only', action='store_true', help='Valider et convertir sans installer ou exécuter YOLO')
     parser.add_argument('--group-variants', action='store_true', help='Regrouper les variantes d’une source dans le même split, sans modifier le ZIP; préserve les images de test.')
     parser.add_argument('--export-only', type=Path, help='Réexporter un best.pt local produit par cette procédure (fichier de confiance uniquement)')
+    parser.add_argument('--export-int8', action='store_true', help='Avec --export-only : produire un paquet Core ML à poids compressés sur 8 bits, séparé du FP16.')
     parser.add_argument('--resume-from', type=Path, help='Reprendre un last.pt local de confiance créé par cette procédure ; même ZIP et même regroupement')
     args = parser.parse_args()
+    if args.export_int8 and not args.export_only:
+        parser.error('--export-int8 nécessite --export-only avec un checkpoint local de confiance.')
     if args.resume_from and (args.export_only or args.prepare_only or args.model or not args.dataset):
         parser.error('--resume-from exige le même dataset ZIP, sans --model, --export-only ni --prepare-only')
     if args.export_only and (args.dataset or args.prepare_only or args.group_variants or args.model):
@@ -449,7 +495,10 @@ def main():
     print(f'\nDossier de cet essai : {output}', flush=True)
     try:
         if args.export_only:
-            export_detector(args.export_only, output, args.imgsz)
+            if args.export_int8:
+                export_detector(args.export_only, output, args.imgsz, int8=True)
+            else:
+                export_detector(args.export_only, output, args.imgsz)
         elif args.prepare_only:
             yaml, report = prepare_dataset(Path(args.dataset).resolve(), output/'dataset', group_variants=args.group_variants)
             print(json.dumps(report, ensure_ascii=False, indent=2), flush=True)
