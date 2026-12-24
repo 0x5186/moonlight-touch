@@ -1,5 +1,6 @@
 #include "../Limelight/ViewControllers/NeuralCadence.h"
 #include "../Limelight/ViewControllers/NeuralHybridPolicy.h"
+#include "../Limelight/ViewControllers/NeuralLatestFramePolicy.h"
 #include <assert.h>
 #include <stdio.h>
 
@@ -48,6 +49,14 @@ int main(void) {
     assert(!NeuralHybridMayTrackWithLimit(1.0,1.01,1.13,.20));
     assert(!NeuralHybridMayTrackWithLimit(1.0,1.05,1.07,0));
     assert(!NeuralHybridMayTrackWithLimit(1.0,1.05,1.07,.21));
+    assert(NeuralLatestFrameFresh(1.020,1.005,1.0));
+    assert(!NeuralLatestFrameFresh(1.060,1.005,1.0));
+    assert(!NeuralLatestFrameFresh(1.020,1.0,1.0));
+    assert(!NeuralLatestFrameFresh(1.020,1.030,1.0));
+    assert(!NeuralLatestFrameFresh(1.020,NAN,1.0));
+    assert(NeuralLatestFrameShouldReplace(1.022,1.021,1.0,1.010));
+    assert(!NeuralLatestFrameShouldReplace(1.022,1.010,1.0,1.021));
+    assert(NeuralLatestFrameShouldReplace(1.022,1.021,1.0,0));
     puts("Neural cadence and hybrid policy tests passed");
     return 0;
 }

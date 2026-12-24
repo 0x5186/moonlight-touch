@@ -1,5 +1,9 @@
-# Moonlight Neural — prototype 0.16 (iOS)
+# Moonlight Neural — prototype 0.17 (iOS)
 
+
+## V0.17 beta: latest-frame scheduling comparison
+
+Select **Hybride fixe · dernière image** to compare against the original fixed 100 ms mode on a personal desktop scene, with the same model and direct stream. The analysis retains at most one waiting decoded frame at 60 FPS; a newer frame replaces it, and any frame more than 30 ms old at submission is refused. No waiting frame survives a mode change, pause, disconnect, or invalid decoder geometry. Thermal/low-power caps remain enforced. The diagnostic reports queued, replaced, drained, refused/expired and queue wait times. This read-only experiment can improve throughput but may increase sample age or contend with video decoding; compare both visual FPS and local end-to-end time. Existing model, pointer controls and other modes are unchanged.
 
 ## V0.16 beta: adaptive visual refresh comparison
 
