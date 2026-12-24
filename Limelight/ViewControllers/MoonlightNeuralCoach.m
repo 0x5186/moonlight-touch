@@ -1629,6 +1629,7 @@ static NSArray<NSNumber *> *NeuralValidatedPCKeys(id keys) {
         NSUInteger effective = NeuralEffectiveFPS(_target);
         NSMutableString *report = [NSMutableString stringWithFormat:
             @"%@ • cible %lu i/s • plafond actuel %lu i/s", status, (unsigned long)_target, (unsigned long)effective];
+        [report appendFormat:@"\nMode actuel : %@", !_wanted?@"arrêté":(_hybridMode?@"Hybride YOLO + Vision":(_detectionMode?@"Détection YOLO":@"Analyse vidéo"))];
         NSString *source=_wanted?(_usingDecodedVideo?@"VideoToolbox direct":@"ReplayKit"):@"analyse arrêtée";
         [report appendFormat:@"\nSource : %@ • décodeur : %@",source,_decodedVideoReason?:(_directRequestedForSession?@"direct en attente":@"standard")];
         if (_error) [report appendFormat:@"\nCapture : %@", _error];
@@ -1656,6 +1657,7 @@ static NSArray<NSNumber *> *NeuralValidatedPCKeys(id keys) {
                 _detectorName ?: @"Modèle importé",fps,mean,_detectorLastMS,
                 (unsigned long)_detectorRuns,(unsigned long)_detectorErrors,(unsigned long)_detectorCount];
             if (_hybridMode) {
+                if (!_hybridSeeds) [report appendString:@"\nVision : aucune initialisation tentée (attente de 1 à 4 objets détectés)."];
                 NSUInteger attempts=_hybridRuns+_hybridErrors;
                 [report appendFormat:@"\nHybride (lecture seule) : %.1f images visuelles/s • Vision %lu réussites, %lu échecs • moyenne %.1f ms\nInitialisations Vision : %lu • moyenne %.1f ms. Vert = YOLO, bleu pointillé = Vision.",processedFPS,(unsigned long)_hybridRuns,(unsigned long)_hybridErrors,attempts?1000.0*_hybridDuration/attempts:0,(unsigned long)_hybridSeeds,_hybridSeeds?1000.0*_hybridSeedDuration/_hybridSeeds:0];
             }
