@@ -1,4 +1,13 @@
-# Moonlight Neural — prototype 0.17 (iOS)
+# Moonlight Neural — prototype 0.19 (iOS)
+
+## V0.19 beta: browser-only visual marker and local shortcuts
+
+The Performance A/B engine, model, thermal protections, short local URL, and existing absolute/relative camera modes are unchanged. In a personal visual demo, open the PC dashboard, click a rectangle to select it, then use **Suivre visuellement** or hold one of the configured shortcuts. A blue marker belongs only to the browser's schematic and follows an unambiguous overlapping selection on each diagnostic snapshot; a missing or ambiguous detection clears the selection, with no automatic reacquisition or prediction. The diagnostic remains sampled at 1 Hz and only GET requests are made. The page never moves the OS pointer, sends keys, changes camera motion, or integrates with another application.
+
+Use **Ajouter une touche** to bind a keyboard key or mouse button by interacting with the browser (mouse over the schematic). Up to six shortcuts can be configured, any held binding activates the local marker, and release, tab blur, visibility change, pause or connection loss releases it. M2 is the default binding. The configuration is session-local in the browser and is not sent to Moonlight or a PowerShell companion. A new dashboard port/address may need a new configuration. These browser-only shortcuts require focus; the older explicit camera mode and its existing input configuration are kept separate and untouched.
+
+
+Run the browser logic test: `node tests/NeuralDashboardBrowserTests.cjs`.
 
 ## V0.18 beta: read-only Neural Performance A/B
 
