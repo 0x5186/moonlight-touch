@@ -380,7 +380,7 @@ static NSArray<NSString *> *NeuralPadButtonNames(void) {
 static NSString *NeuralPadButtonTitle(void) {
     NSArray<NSString *> *names=NeuralPadButtonNames();
     NSUInteger index=[NSUserDefaults.standardUserDefaults integerForKey:@"NeuralFollowPadButton"];
-    return [@"Manette iOS · " stringByAppendingString:names[index<names.count ? index : 0]];
+    return [@"Manette iPhone uniquement · " stringByAppendingString:names[index<names.count ? index : 0]];
 }
 
 @implementation TouchStreamSettingsController
@@ -442,14 +442,15 @@ static NSString *NeuralPadButtonTitle(void) {
             [self group:@"Test du curseur (bureau)" rows:@[
                 [self item:@"neuralTrack30" title:@"Suivi du curseur absolu" detail:@"Pour le bureau : direct jusqu’à 60 i/s ou ReplayKit 30 i/s. Maintiens Suivre. Aucun clic." kind:@"link"]]],
             [self group:@"Démo 3D personnelle · caméra relative" rows:@[
-                [self item:@"neuralRelative30" title:@"Activer le suivi relatif" detail:@"Pilote le stick droit de la manette virtuelle Moonlight. Le jeu doit accepter cette manette." kind:@"link"],
+                [self item:@"neuralRelative30" title:@"Activer le suivi relatif" detail:@"Maintiens Suivre ou un raccourci PC après avoir fermé le menu." kind:@"link"],
+                [self item:@"neuralOutput" title:[NSUserDefaults.standardUserDefaults boolForKey:@"NeuralMouseOutput"]?@"Sortie · souris relative":@"Sortie · stick droit virtuel" detail:@"Toucher pour changer la sortie, indépendamment du bouton de suivi." kind:@"link"],
                 [self item:@"neuralFollowPad" title:NeuralPadButtonTitle() detail:@"Maintiens le bouton pour suivre en 3D. Le PC reçoit aussi la commande." kind:@"link"],
                 [self slider:@"NeuralStickLimit" title:@"Inclinaison maximale" detail:@"Amplitude du stick droit virtuel." min:1 max:100 step:1 fallback:75 unit:@" %"],
                 [self slider:@"NeuralRelativeGain" title:@"Réactivité" detail:@"Augmente la correction pour un même écart. Respecte la limite du stick." min:100 max:400 step:25 fallback:200 unit:@" %"],
                 [self slider:@"NeuralRelativeSmoothing" title:@"Lissage" detail:@"Plus élevé = mouvement plus progressif, mais plus lent à réagir." min:0 max:90 step:5 fallback:50 unit:@" %"]]],
             [self group:@"Raccourci de suivi PC · réseau local" rows:@[
                 [self item:@"neuralM2Pair" title:@"Associer le PC" detail:[self.neuralCoach isM2BridgeConfigured]?[NSString stringWithFormat:@"Hôte %@ configuré pour cette session. Le compagnon se connecte uniquement en mode suivi.",[self.neuralCoach m2BridgeHost]]:@"Lance le compagnon Windows, saisis son IP puis le PIN à quatre chiffres et valide sur le PC. La touche Windows reste normale." kind:@"link"],
-                [self item:@"neuralPCKey" title:@"Touches Suivre" detail:[NSString stringWithFormat:@"%@ · jusqu’à %lu touches, une seule suffit. Pour la manette PC, utilise le compagnon Windows avec XInput.",[self.neuralCoach pcFollowKeyLabel],(unsigned long)[MoonlightNeuralCoach pcFollowKeyLimit]] kind:@"link"],
+                [self item:@"neuralPCKey" title:@"Touches Suivre · PC" detail:[NSString stringWithFormat:@"%@ · jusqu’à %lu touches, une seule suffit. Pour la manette PC, utilise le compagnon Windows avec XInput.",[self.neuralCoach pcFollowKeyLabel],(unsigned long)[MoonlightNeuralCoach pcFollowKeyLimit]] kind:@"link"],
                 [self item:@"neuralM2Clear" title:@"Déconnecter le PC" detail:@"Désactive la liaison et oublie la clé de cette session." kind:@"link"]]],
             [self group:@"Analyse locale" rows:@[
                 [self item:@"neural30" title:@"Démarrer / passer à 30 i/s" detail:@"Mode recommandé. Capture de l’écran de Moonlight après autorisation iOS." kind:@"link"],
@@ -904,6 +905,11 @@ static NSString *NeuralPadButtonTitle(void) {
     else if ([key isEqualToString:@"profiles"]) [self openPage:TouchMenuProfiles];
     else if ([key isEqualToString:@"neural"]) [self openPage:TouchMenuNeural];
     else if ([key isEqualToString:@"neuralPCKey"]) [self chooseNeuralPCKey];
+    else if ([key isEqualToString:@"neuralOutput"]) {
+        NSUserDefaults *defaults=NSUserDefaults.standardUserDefaults;
+        [defaults setBool:![defaults boolForKey:@"NeuralMouseOutput"] forKey:@"NeuralMouseOutput"];
+        [self reloadPage];
+    }
     else if ([key isEqualToString:@"neuralFollowPad"]) {
         UIAlertController *dialog=[UIAlertController alertControllerWithTitle:@"Suivi relatif à la manette"
             message:@"Choisis un bouton libre sur la première manette connectée à l’iPhone ou à l’iPad."

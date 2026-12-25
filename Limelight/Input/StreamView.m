@@ -46,6 +46,7 @@ static const double X1_MOUSE_SPEED_DIVISOR = 2.5;
     
     float streamAspectRatio;
     NeuralStick neuralStick;
+    NeuralRelativeMotion followMouse;
     __weak ControllerSupport *neuralSupport;
     
     // iOS 13.4 mouse support
@@ -694,6 +695,7 @@ static const double X1_MOUSE_SPEED_DIVISOR = 2.5;
 
 - (void)clearNeuralStick {
     neuralStick=(NeuralStick){0};
+    followMouse=(NeuralRelativeMotion){0};
     [neuralSupport clearFollowStick];
 }
 
@@ -715,6 +717,12 @@ static const double X1_MOUSE_SPEED_DIVISOR = 2.5;
     double cap=[defaults objectForKey:@"NeuralStickLimit"]?[defaults doubleForKey:@"NeuralStickLimit"]:75;
     double smooth=[defaults objectForKey:@"NeuralRelativeSmoothing"]?[defaults doubleForKey:@"NeuralRelativeSmoothing"]:50;
     double gain=[defaults objectForKey:@"NeuralRelativeGain"]?[defaults doubleForKey:@"NeuralRelativeGain"]:200;
+    if ([defaults boolForKey:@"NeuralMouseOutput"]) {
+        if (reset) followMouse=(NeuralRelativeMotion){0};
+        double step=[defaults objectForKey:@"NeuralRelativeMaxStep"]?[defaults doubleForKey:@"NeuralRelativeMaxStep"]:16;
+        NeuralRelativeDelta d=NeuralRelativeMotionStepWithGain(&followMouse,errorX,errorY,step,smooth,gain/100.0);
+        return (!d.x && !d.y) || LiSendMouseMoveEvent((short)d.x,(short)d.y)==0;
+    }
     neuralStick=NeuralFollowStick(neuralStick,errorX,errorY,cap,smooth,gain/100.0);
     return [neuralSupport setFollowStickX:(short)lround(neuralStick.x) y:(short)lround(neuralStick.y)];
 }

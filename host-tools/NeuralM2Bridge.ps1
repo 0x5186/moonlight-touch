@@ -3,7 +3,7 @@
 # Up to six explicitly selected non-text shortcuts are polled only in an authenticated session.
 # Transmit one aggregated OR state, never the individual key states.
 [CmdletBinding()]
-param([string]$BindAddress, [ValidateRange(0,3)][int]$ControllerIndex=0)
+param([string]$BindAddress, [ValidateRange(-1,3)][int]$ControllerIndex=-1)
 $ErrorActionPreference = 'Stop'
 if (-not $BindAddress) {
     Get-NetIPAddress -AddressFamily IPv4 -AddressState Preferred |
@@ -85,19 +85,35 @@ public static class NeuralM2Host {
         }
         return true;
     }
+    public static int ActiveSlots { get; private set; }
+    private static readonly System.Diagnostics.Stopwatch scan=System.Diagnostics.Stopwatch.StartNew();
+    private static long nextScan;
     public static bool AnyTriggerDown(int[] keys, int index) {
-        bool pressed=false, sampled=false, connected=false;
-        PadState pad=new PadState();
+        bool pressed=false, needsPad=false;
         foreach (int key in keys) {
-            if (!IsPad(key)) { pressed |= TriggerDown(key); continue; }
-            if (!sampled) {
-                connected=XInputGetState((uint)index,out pad)==0;
-                sampled=true;
+            if (IsPad(key)) needsPad=true;
+            else pressed |= TriggerDown(key);
+        }
+        if (!needsPad) { ActiveSlots=0; return pressed; }
+        // Avoid querying absent devices on every 10 ms tick.
+        bool probe=scan.ElapsedMilliseconds>=nextScan;
+        if (probe) nextScan=scan.ElapsedMilliseconds+1000;
+        for (int slot=0;slot<4;slot++) {
+            if (index>=0 && slot!=index) continue;
+            int bit=1<<slot;
+            if (!probe && (ActiveSlots & bit)==0) continue;
+            PadState pad;
+            if (XInputGetState((uint)slot,out pad)!=0) {
+                ActiveSlots &= ~bit;
+                continue;
             }
-            if (!connected) continue;
-            if (key==0xc9) pressed |= pad.Left>30;
-            else if (key==0xca) pressed |= pad.Right>30;
-            else pressed |= (pad.Buttons & PadMasks[key-0xc3])!=0;
+            ActiveSlots |= bit;
+            foreach (int key in keys) {
+                if (!IsPad(key)) continue;
+                if (key==0xc9) pressed |= pad.Left>30;
+                else if (key==0xca) pressed |= pad.Right>30;
+                else pressed |= (pad.Buttons & PadMasks[key-0xc3])!=0;
+            }
         }
         return pressed;
     }
@@ -248,7 +264,7 @@ $key=$null
 $listener=[Net.Sockets.TcpListener]::new($address,48090)
 try {
     $listener.Start(1)
-    Write-Host "Moonlight Neural PC shortcuts V0.14 - private LAN only"
+    Write-Host "Moonlight Neural PC shortcuts - XInput auto - private LAN only"
     Write-Host "PC IPv4 : $BindAddress"
     Write-Host "Enter this IP on your iPhone to request pairing; a four-digit PIN will appear here."
     Write-Host "Keep this window open; Ctrl+C stops the companion."
@@ -295,18 +311,30 @@ try {
             }
             if (($mode -ne 83 -and $mode -ne 75 -and $mode -ne 76) -or $null -eq $key) { throw 'Pairing required.' }
             $session=[NeuralM2Host]::Authenticate($stream,$key,$mode)
-            Write-Host "iPhone authenticated. XInput slot $ControllerIndex. Follow shortcuts: $([NeuralM2Host]::TriggerNames($session.TriggerKeys))"
+            Write-Host "iPhone authenticated. XInput index $ControllerIndex (-1 = auto). Follow shortcuts: $([NeuralM2Host]::TriggerNames($session.TriggerKeys))"
             [long]$sequence=0
             $previous=-1
+            $lastSlots=-1
+            $usesPad=@($session.TriggerKeys | Where-Object { $_ -ge 195 }).Count -gt 0
             $clock=[Diagnostics.Stopwatch]::StartNew()
             [long]$lastSent=-50
             while ($true) {
                 $pressed=[NeuralM2Host]::AnyTriggerDown($session.TriggerKeys,$ControllerIndex)
                 $state=[int]$pressed
+                $slots=[NeuralM2Host]::ActiveSlots
+                if ($usesPad -and $slots -ne $lastSlots) {
+                    $lastSlots=$slots
+                    $indices=@(0..3 | Where-Object { $slots -band (1 -shl $_) })
+                    if ($slots) { Write-Host "XInput connected: $($indices -join ', ')" }
+                    else { Write-Host "No XInput controller detected. Retrying..." }
+                }
                 $now=$clock.ElapsedMilliseconds
                 if ($state -ne $previous -or $now-$lastSent -ge 50) {
                     $sequence++
                     [NeuralM2Host]::SendState($stream,$key,$session.Nonces,$sequence,$pressed)
+                    if ($state -ne $previous) {
+                        if ($pressed) { Write-Host "Follow DOWN" } else { Write-Host "Follow UP" }
+                    }
                     $previous=$state
                     $lastSent=$now
                 }

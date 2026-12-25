@@ -1158,8 +1158,11 @@ static NSArray<NSNumber *> *NeuralValidatedPCKeys(id keys) {
     if (_trackingHeld && !_trackingLost) {
         status=[status stringByAppendingString:confirmed?@" • suivi":@" • attente"];
     }
-    if (_trackingEnabled && [self isM2BridgeConfigured] && [self pcFollowKeys].count>0)
-        status=[status stringByAppendingString:_m2Connected?@" • raccourci PC":@" • liaison PC"];
+    if (_trackingEnabled && [self isM2BridgeConfigured] && [self pcFollowKeys].count>0) {
+        NSString *pc=!_m2Connected ? @"PC hors ligne" : _trackingOwnerM2 ? @"PC appui reçu" :
+                     _m2Trigger.ready ? @"PC prêt" : @"PC relâcher";
+        status=[NSString stringWithFormat:@"%@ • %@",pc,status];
+    }
     CGRect forecast=(_trackingRelative && !hybrid) ? _forecastRect :
         [self visualForecastWithObjects:observations frame:frame imageSize:imageSize imageRect:imageRect roi:roi hybrid:hybrid];
     if (!CGRectIsEmpty(forecast)) status=[status stringByAppendingString:(_trackingRelative ? @" • suivi prédictif" : @" • prévision visuelle")];
