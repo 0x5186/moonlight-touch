@@ -618,6 +618,7 @@ static NSArray<NSNumber *> *NeuralValidatedPCKeys(id keys) {
     NeuralDetectedObject *_lockedObject;
     NeuralTrackContinuity _trackingContinuity;
     NeuralAntiShake _antiShake;
+    NeuralOneEuro _cameraFilter;
     CGRect _trackingDisplayRect;
     // Forecast history uses measured boxes only.
     NeuralDetectedObject *_forecastPrevious;
@@ -924,7 +925,7 @@ static NSArray<NSNumber *> *NeuralValidatedPCKeys(id keys) {
 }
 - (CGRect)visualForecastWithObjects:(NSArray<NeuralDetectedObject *> *)observations
                              frame:(double)frame imageSize:(CGSize)imageSize imageRect:(CGRect)imageRect roi:(CGRect)roi hybrid:(BOOL)hybrid {
-    double ms=NeuralPreferencePercent(@"NeuralVisualForecastMS",40);
+    double ms=NeuralPreferencePercent(@"NeuralVisualForecastMS",50);
     double now=CACurrentMediaTime();
     if ((_trackingEnabled && !_trackingRelative) || hybrid || !isfinite(ms) || ms<=0 ||
         observations.count!=1 || !NeuralTrackingFrameFresh(now,frame) ||
@@ -943,10 +944,11 @@ static NSArray<NSNumber *> *NeuralValidatedPCKeys(id keys) {
         [self resetVisualForecast];
     if (frame==_forecastFrame) return _forecastRect;
     _forecastRect=CGRectZero;
+    double horizon=_trackingRelative ? NeuralRelativeHorizon(object.boundingBox.size.width,ms) : ms;
     NeuralOverlayRect future;
     if (_forecastPrevious && [object.label isEqualToString:_forecastPrevious.label] &&
         NeuralVisualProjectBox(NeuralMathRect(_forecastPrevious.boundingBox),NeuralMathRect(object.boundingBox),
-                               frame-_forecastFrame,ms,&future))
+                               frame-_forecastFrame,horizon,&future))
         _forecastRect=CGRectMake(future.x,future.y,future.width,future.height);
     _forecastPrevious=object;
     _forecastFrame=frame;
@@ -1011,7 +1013,10 @@ static NSArray<NSNumber *> *NeuralValidatedPCKeys(id keys) {
                 NeuralMathRect(_lockedObject.boundingBox),NeuralMathRect(box),frame);
             if (decision!=NeuralPredict) {
                 [self resetVisualForecast];
-                if (decision==NeuralSkipMotion) return;
+                if (decision==NeuralSkipMotion) {
+                    _cameraFilter=(NeuralOneEuro){0};
+                    return;
+                }
                 resetMotion=YES;
             }
         }
@@ -1019,6 +1024,8 @@ static NSArray<NSNumber *> *NeuralValidatedPCKeys(id keys) {
     CGRect forecast=_trackingRelative ?
         [self visualForecastWithObjects:@[candidate] frame:frame imageSize:imageSize imageRect:imageRect roi:roi hybrid:NO] : CGRectZero;
     NeuralOverlayRect target=NeuralTrackingTarget(NeuralMathRect(box),NeuralMathRect(forecast),_trackingRelative);
+    if (_trackingRelative)
+        target=NeuralFilterTarget(&_cameraFilter,target,frame,!_trackingContinuity.confirmed);
     CGRect content=CGRectIsEmpty(imageRect)?_detectionOverlay.bounds:imageRect;
     CGPoint point=CGPointMake(content.origin.x+(target.x+target.width/2)*content.size.width,
                              content.origin.y+(1.0-(target.y+target.height/2))*content.size.height);

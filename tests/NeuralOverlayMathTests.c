@@ -147,5 +147,25 @@ int main(void) {
     guard=(NeuralAntiShake){0};
     assert(NeuralCheckMotion(&guard,before,after,2)==NeuralPredict);
     assert(NeuralCheckMotion(&guard,after,before,2.02)==NeuralPredict);
+    assert(near(NeuralRelativeHorizon(.08,50),50));
+    assert(near(NeuralRelativeHorizon(.175,50),35));
+    assert(near(NeuralRelativeHorizon(.325,50),15));
+    assert(near(NeuralRelativeHorizon(.45,50),5));
+    assert(near(NeuralRelativeHorizon(.45,40),4));
+    assert(near(NeuralRelativeHorizon(.08,0),0));
+    for (int fps=30;fps<=60;fps+=30) {
+        NeuralOneEuro filter={0};
+        double dt=1.0/fps;
+        NeuralOverlayRect jitter=center;
+        jitter.x+=.002;
+        NeuralFilterTarget(&filter,center,1,true);
+        double slow=(NeuralFilterTarget(&filter,jitter,1+dt,false).x-center.x)/.002;
+        assert(slow>0 && slow<.6);
+        NeuralFilterTarget(&filter,center,2,true);
+        double fast=(NeuralFilterTarget(&filter,right,2+dt,false).x-center.x)/.12;
+        assert(fast>slow && fast>.8);
+        assert(near(NeuralFilterTarget(&filter,left,2+2*dt,true).x,left.x));
+        assert(near(NeuralFilterTarget(&filter,right,3,false).x,right.x));
+    }
     return 0;
 }

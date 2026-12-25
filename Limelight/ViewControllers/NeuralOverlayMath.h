@@ -127,6 +127,52 @@ static inline NeuralOverlayRect NeuralTrackingTarget(NeuralOverlayRect measured,
 // A missed observation pauses input without ending the user's hold.
 // Retain the identity/last box for a limited grace period, then allow an
 // explicit continued hold to wait for a new detection. Clock is monotonic.
+// The slider is the far-field horizon. Interpolate through the centers
+// of the medium and near width bands without resetting forecast history.
+static inline double NeuralRelativeHorizon(double width,double ms) {
+    if (!isfinite(width) || !isfinite(ms) || ms<=0) return 0;
+    double scale=1;
+    if (width>=.40) scale=.10;
+    else if (width>.325) scale=.30-.20*(width-.325)/.075;
+    else if (width>.175) scale=.70-.40*(width-.175)/.15;
+    else if (width>.10) scale=1-.30*(width-.10)/.075;
+    return ms*scale;
+}
+
+typedef struct {
+    double frame, rawX, rawY, x, y, vx, vy;
+} NeuralOneEuro;
+
+static inline double NeuralEuroAlpha(double dt,double hz) {
+    double r=6.283185307179586*dt*hz;
+    return r/(1+r);
+}
+
+// Filter the camera target only. Positions are fractions of the image,
+// velocity is in image lengths per second. No future samples are needed.
+static inline NeuralOverlayRect NeuralFilterTarget(NeuralOneEuro *state,
+        NeuralOverlayRect target,double frame,bool reset) {
+    double x=target.x+target.width*.5, y=target.y+target.height*.5;
+    double dt=frame-state->frame;
+    if (reset || !state->frame || !(dt>0 && dt<=.15)) {
+        *state=(NeuralOneEuro){.frame=frame,.rawX=x,.rawY=y,.x=x,.y=y};
+        return target;
+    }
+    double a=NeuralEuroAlpha(dt,4);
+    state->vx+=a*((x-state->rawX)/dt-state->vx);
+    state->vy+=a*((y-state->rawY)/dt-state->vy);
+    state->frame=frame;
+    state->rawX=x;
+    state->rawY=y;
+    double cutoff=5+35*hypot(state->vx,state->vy);
+    double weight=NeuralEuroAlpha(dt,cutoff);
+    state->x+=weight*(x-state->x);
+    state->y+=weight*(y-state->y);
+    target.x=state->x-target.width*.5;
+    target.y=state->y-target.height*.5;
+    return target;
+}
+
 // Relative camera only. Never replay a previous relative command.
 typedef struct {
     double dx, dy, pendingFrame;
