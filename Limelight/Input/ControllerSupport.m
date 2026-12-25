@@ -40,6 +40,9 @@ static const double MOUSE_SPEED_DIVISOR = 1.25;
     
     OnScreenControls *_osc;
     Controller *_oscController;
+    short _followX, _followY;
+    NSTimer *_followTimeout;
+    BOOL _followGamepad;
     NSTimer *_touchPatternTimer;
     CFTimeInterval _touchPatternStart;
     BOOL _touchPatternAvailable;
@@ -336,7 +339,7 @@ static const double MOUSE_SPEED_DIVISOR = 1.25;
 
 -(uint16_t) getActiveGamepadMask
 {
-    return (_multiController ? _controllerNumbers : 1) | (_oscEnabled ? 1 : 0);
+    return (_multiController ? _controllerNumbers : 1) | ((_oscEnabled || _followGamepad) ? 1 : 0);
 }
 
 -(NSInteger) touchRightPattern { return _touchRightPattern; }
@@ -435,6 +438,37 @@ static const double MOUSE_SPEED_DIVISOR = 1.25;
     if (wasActive && !available && _touchPatternConnected) [self updateFinished:_oscController];
 }
 
+// Keep the virtual pad present through neutral frames. Do not overwrite
+// the stored manual axes or any buttons, triggers or left stick values.
+-(void)clearFollowStick {
+    [_followTimeout invalidate];
+    _followTimeout=nil;
+    if (!_followX && !_followY) return;
+    _followX=_followY=0;
+    if (_touchPatternConnected) [self updateFinished:_oscController];
+}
+
+-(BOOL)setFollowStickX:(short)x y:(short)y {
+    if (!_touchPatternConnected) return NO;
+    _followGamepad=YES;
+    _followX=x;
+    _followY=y;
+    [self updateFinished:_oscController];
+    if (!_oscController.reportedArrival || (!x && !y)) {
+        [self clearFollowStick];
+        return _oscController.reportedArrival;
+    }
+    if (!_followTimeout) {
+        __weak ControllerSupport *weakSelf=self;
+        _followTimeout=[NSTimer timerWithTimeInterval:.10 repeats:NO block:^(NSTimer *timer) {
+            [weakSelf clearFollowStick];
+        }];
+        [NSRunLoop.mainRunLoop addTimer:_followTimeout forMode:NSRunLoopCommonModes];
+    }
+    _followTimeout.fireDate=[NSDate dateWithTimeIntervalSinceNow:.10];
+    return YES;
+}
+
 -(void) updateFinished:(Controller*)controller
 {
     if (controller==_oscController && NSThread.isMainThread) {
@@ -497,6 +531,11 @@ static const double MOUSE_SPEED_DIVISOR = 1.25;
                 }
                 leftStickX=axes.lx; leftStickY=axes.ly;
                 rightStickX=axes.rx; rightStickY=axes.ry;
+            }
+            if (controller.playerIndex==0 && (_followX || _followY) &&
+                abs(rightStickX)<4096 && abs(rightStickY)<4096) {
+                rightStickX=_followX;
+                rightStickY=_followY;
             }
             // Player 1 is always present for OSC
             LiSendMultiControllerEvent(_multiController ? controller.playerIndex : 0, [self getActiveGamepadMask],
@@ -1381,7 +1420,9 @@ static const double MOUSE_SPEED_DIVISOR = 1.25;
 
 -(void) cleanup
 {
+    [self clearFollowStick];
     _touchPatternConnected=NO;
+    _followGamepad=NO;
     [self stopTouchPatternTimer];
     [[NSNotificationCenter defaultCenter] removeObserver:_controllerConnectObserver];
     [[NSNotificationCenter defaultCenter] removeObserver:_controllerDisconnectObserver];

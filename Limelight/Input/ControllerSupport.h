@@ -23,6 +23,8 @@
 
 -(id) initWithConfig:(StreamConfiguration*)streamConfig delegate:(id<ControllerSupportDelegate>)delegate;
 -(void) connectionEstablished;
+-(BOOL)setFollowStickX:(short)x y:(short)y;
+-(void)clearFollowStick;
 
 -(void) initAutoOnScreenControlMode:(OnScreenControls*)osc;
 -(void) cleanup;

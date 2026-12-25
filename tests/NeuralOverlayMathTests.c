@@ -175,5 +175,18 @@ int main(void) {
     assert(!NeuralPadPress(&armed,false,true)); // no repeat
     assert(!NeuralPadPress(&armed,false,false));
     assert(!NeuralPadPress(&armed,true,true)); // controller or binding changed
+    NeuralStick neutral={0};
+    NeuralStick stick=NeuralFollowStick(neutral,1,0,100,50,2);
+    assert(stick.x==32767 && !stick.y);
+    stick=NeuralFollowStick(stick,-1,0,75,90,2);
+    assert(near(stick.x,-32767*.75) && !stick.y);
+    stick=NeuralFollowStick(neutral,0,-1,100,0,2);
+    assert(stick.y==32767 && !stick.x);
+    stick=NeuralFollowStick(neutral,1,1,75,0,2);
+    assert(stick.y<0 && stick.x>0 && near(hypot(stick.x,stick.y),32767*.75));
+    stick=NeuralFollowStick(stick,.01,-.01,75,90,2);
+    assert(!stick.x && !stick.y);
+    stick=NeuralFollowStick(stick,NAN,1,75,90,2);
+    assert(!stick.x && !stick.y);
     return 0;
 }

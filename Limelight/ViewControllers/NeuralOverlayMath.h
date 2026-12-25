@@ -314,4 +314,24 @@ static inline NeuralRelativeDelta NeuralRelativeMotionStep(NeuralRelativeMotion 
     return NeuralRelativeMotionStepWithGain(state,errorX,errorY,maxStep,smoothingPercent,1.5);
 }
 
+// Absolute right-stick deflection. Screen Y grows down, gamepad Y grows up.
+typedef struct { double x,y; } NeuralStick;
+static inline NeuralStick NeuralFollowStick(NeuralStick previous,double x,double y,
+        double limitPercent,double smoothing,double gain) {
+    if (!isfinite(x) || !isfinite(y) || !isfinite(limitPercent) ||
+        !isfinite(smoothing) || !isfinite(gain)) return (NeuralStick){0};
+    double radius=hypot(x,y);
+    if (radius<=.02) return (NeuralStick){0};
+    double cap=32767*NeuralClamp(limitPercent,1,100)/100;
+    double strength=NeuralClamp((radius-.02)*NeuralClamp(gain,1,4),0,1);
+    double scale=cap*strength/radius;
+    double retain=NeuralClamp(smoothing,0,90)/100;
+    if (previous.x*x-previous.y*y<=0) retain=0;
+    NeuralStick result={previous.x*retain+x*scale*(1-retain),
+                        previous.y*retain-y*scale*(1-retain)};
+    double length=hypot(result.x,result.y);
+    if (length>cap) { result.x*=cap/length; result.y*=cap/length; }
+    return result;
+}
+
 #endif

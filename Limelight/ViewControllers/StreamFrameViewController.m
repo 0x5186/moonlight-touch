@@ -442,10 +442,10 @@ static NSString *NeuralPadButtonTitle(void) {
             [self group:@"Test du curseur (bureau)" rows:@[
                 [self item:@"neuralTrack30" title:@"Suivi du curseur absolu" detail:@"Pour le bureau : direct jusqu’à 60 i/s ou ReplayKit 30 i/s. Maintiens Suivre. Aucun clic." kind:@"link"]]],
             [self group:@"Démo 3D personnelle · caméra relative" rows:@[
-                [self item:@"neuralRelative30" title:@"Activer le suivi relatif" detail:@"Pour ta démo 3D personnelle à souris verrouillée : direct jusqu’à 60 i/s ou ReplayKit 30 i/s. Ne pas utiliser pour le bureau." kind:@"link"],
+                [self item:@"neuralRelative30" title:@"Activer le suivi relatif" detail:@"Pilote le stick droit de la manette virtuelle Moonlight. Le jeu doit accepter cette manette." kind:@"link"],
                 [self item:@"neuralFollowPad" title:NeuralPadButtonTitle() detail:@"Maintiens le bouton pour suivre en 3D. Le PC reçoit aussi la commande." kind:@"link"],
-                [self slider:@"NeuralRelativeMaxStep" title:@"Déplacement maximal" detail:@"Limite par image et par axe. Commence à 16, puis augmente progressivement." min:1 max:NeuralRelativeMaxStepLimit step:1 fallback:16 unit:@" unités"],
-                [self slider:@"NeuralRelativeGain" title:@"Réactivité" detail:@"Augmente la correction pour un même écart. Garde la limite de déplacement." min:100 max:400 step:25 fallback:200 unit:@" %"],
+                [self slider:@"NeuralStickLimit" title:@"Inclinaison maximale" detail:@"Amplitude du stick droit virtuel." min:1 max:100 step:1 fallback:75 unit:@" %"],
+                [self slider:@"NeuralRelativeGain" title:@"Réactivité" detail:@"Augmente la correction pour un même écart. Respecte la limite du stick." min:100 max:400 step:25 fallback:200 unit:@" %"],
                 [self slider:@"NeuralRelativeSmoothing" title:@"Lissage" detail:@"Plus élevé = mouvement plus progressif, mais plus lent à réagir." min:0 max:90 step:5 fallback:50 unit:@" %"]]],
             [self group:@"Raccourci de suivi PC · réseau local" rows:@[
                 [self item:@"neuralM2Pair" title:@"Associer le PC" detail:[self.neuralCoach isM2BridgeConfigured]?[NSString stringWithFormat:@"Hôte %@ configuré pour cette session. Le compagnon se connecte uniquement en mode suivi.",[self.neuralCoach m2BridgeHost]]:@"Lance le compagnon Windows, saisis son IP puis le PIN à quatre chiffres et valide sur le PC. La touche Windows reste normale." kind:@"link"],
@@ -1182,6 +1182,10 @@ static NSString *NeuralPadButtonTitle(void) {
 #if !TARGET_OS_TV
     [_neuralCoach attachDetectionOverlayToView:self.view];
     __weak StreamFrameViewController *weakNeuralSelf=self;
+    _neuralCoach.clearStickHandler=^{
+        StreamFrameViewController *owner=weakNeuralSelf;
+        if (owner) [owner->_streamView clearNeuralStick];
+    };
     [_neuralCoach setCursorHandler:^BOOL(CGPoint point, BOOL relative, BOOL firstFrame) {
         StreamFrameViewController *strongSelf=weakNeuralSelf;
         if (!strongSelf || !strongSelf->_neuralStreamReady || strongSelf->_touchStreamEnded ||
@@ -1193,7 +1197,7 @@ static NSString *NeuralPadButtonTitle(void) {
         if (relative) {
             // A zoomed/panned view is not a reliable full-screen camera reference.
             if (strongSelf->_scrollView && fabs(strongSelf->_scrollView.zoomScale-1.0)>0.001) return NO;
-            return [strongSelf->_streamView sendNeuralRelativeCursorPoint:streamPoint reset:firstFrame];
+            return [strongSelf->_streamView sendNeuralStickPoint:streamPoint reset:firstFrame];
         }
         return [strongSelf->_streamView sendNeuralCursorPoint:streamPoint];
     }];

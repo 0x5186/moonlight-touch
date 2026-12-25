@@ -45,7 +45,8 @@ static const double X1_MOUSE_SPEED_DIVISOR = 2.5;
     NSMutableSet* keysDown;
     
     float streamAspectRatio;
-    NeuralRelativeMotion neuralRelativeMotion;
+    NeuralStick neuralStick;
+    __weak ControllerSupport *neuralSupport;
     
     // iOS 13.4 mouse support
     NSInteger lastMouseButtonMask;
@@ -70,6 +71,7 @@ static const double X1_MOUSE_SPEED_DIVISOR = 2.5;
 - (void) setupStreamView:(ControllerSupport*)controllerSupport
      interactionDelegate:(id<UserInteractionDelegate>)interactionDelegate
                   config:(StreamConfiguration*)streamConfig {
+    neuralSupport=controllerSupport;
     self->interactionDelegate = interactionDelegate;
 #if !TARGET_OS_TV
     self.multipleTouchEnabled = YES;
@@ -690,9 +692,14 @@ static const double X1_MOUSE_SPEED_DIVISOR = 2.5;
     return LiSendMousePositionEvent(x,y,width,height)==0;
 }
 
-- (BOOL)sendNeuralRelativeCursorPoint:(CGPoint)location reset:(BOOL)reset {
+- (void)clearNeuralStick {
+    neuralStick=(NeuralStick){0};
+    [neuralSupport clearFollowStick];
+}
+
+- (BOOL)sendNeuralStickPoint:(CGPoint)location reset:(BOOL)reset {
     NSAssert(NSThread.isMainThread, @"Cursor updates must run on main thread");
-    if (reset) neuralRelativeMotion=(NeuralRelativeMotion){0};
+    if (reset) neuralStick=(NeuralStick){0};
     if (!self.window || !isfinite(streamAspectRatio) || streamAspectRatio<=0 ||
         !isfinite(location.x) || !isfinite(location.y)) return NO;
     CGSize size=[self getVideoAreaSize];
@@ -702,17 +709,14 @@ static const double X1_MOUSE_SPEED_DIVISOR = 2.5;
                             self.bounds.origin.y+(self.bounds.size.height-size.height)/2,
                             size.width,size.height);
     if (!CGRectContainsPoint(video,location)) return NO;
-    // The full-screen remote demo's camera responds to relative counts.
-    // These are NOT absolute target coordinates or unscaled pixel distances.
     double errorX=(location.x-CGRectGetMidX(video))/(size.width/2);
     double errorY=(location.y-CGRectGetMidY(video))/(size.height/2);
     NSUserDefaults *defaults=NSUserDefaults.standardUserDefaults;
-    double cap=[defaults objectForKey:@"NeuralRelativeMaxStep"]?[defaults doubleForKey:@"NeuralRelativeMaxStep"]:16;
+    double cap=[defaults objectForKey:@"NeuralStickLimit"]?[defaults doubleForKey:@"NeuralStickLimit"]:75;
     double smooth=[defaults objectForKey:@"NeuralRelativeSmoothing"]?[defaults doubleForKey:@"NeuralRelativeSmoothing"]:50;
     double gain=[defaults objectForKey:@"NeuralRelativeGain"]?[defaults doubleForKey:@"NeuralRelativeGain"]:200;
-    NeuralRelativeDelta delta=NeuralRelativeMotionStepWithGain(&neuralRelativeMotion,errorX,errorY,cap,smooth,gain/100.0);
-    if (!delta.x && !delta.y) return YES;
-    return LiSendMouseMoveEvent((short)delta.x,(short)delta.y)==0;
+    neuralStick=NeuralFollowStick(neuralStick,errorX,errorY,cap,smooth,gain/100.0);
+    return [neuralSupport setFollowStickX:(short)lround(neuralStick.x) y:(short)lround(neuralStick.y)];
 }
 
 - (void) updateCursorLocation:(CGPoint)location isMouse:(BOOL)isMouse {

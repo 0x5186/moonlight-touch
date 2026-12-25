@@ -39,8 +39,8 @@
 - (void) updateCursorLocation:(CGPoint)location isMouse:(BOOL)isMouse;
 // Absolute desktop pointer only. Reject points outside the video area.
 - (BOOL)sendNeuralCursorPoint:(CGPoint)location;
-// Explicit separate opt-in mode for a full-screen pointer-lock demo.
-- (BOOL)sendNeuralRelativeCursorPoint:(CGPoint)location reset:(BOOL)reset;
+- (void)clearNeuralStick;
+- (BOOL)sendNeuralStickPoint:(CGPoint)location reset:(BOOL)reset;
 #endif
 
 @end

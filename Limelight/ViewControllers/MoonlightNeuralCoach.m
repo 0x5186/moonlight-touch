@@ -939,6 +939,7 @@ static NSArray<NSNumber *> *NeuralValidatedPCKeys(id keys) {
     return YES;
 }
 - (void)trackingReleased {
+    if (_trackingHeld && self.clearStickHandler) self.clearStickHandler();
     if (_trackingRelative) [self resetVisualForecast];
     _trackingOwnerM2=NO;
     _trackingOwnerPad=NO;
@@ -957,6 +958,7 @@ static NSArray<NSNumber *> *NeuralValidatedPCKeys(id keys) {
 // A failed destination or connection is a hard stop, unlike an empty
 // detection frame. The user must release the hold before retrying.
 - (void)loseTracking {
+    if (_trackingHeld && self.clearStickHandler) self.clearStickHandler();
     if (_trackingRelative) [self resetVisualForecast];
     _trackingLost=YES;
     _lockedObject=nil;
@@ -966,6 +968,7 @@ static NSArray<NSNumber *> *NeuralValidatedPCKeys(id keys) {
     [_trackingButton setTitle:@"Arrêt" forState:UIControlStateNormal];
 }
 - (void)waitForTrackingAtTime:(double)now {
+    if (_trackingHeld && self.clearStickHandler) self.clearStickHandler();
     if (_trackingRelative) [self resetVisualForecast];
     // Short gaps retain a matchable identity and the last display rectangle,
     // but send absolutely no mouse events. After a longer gap the same
@@ -1069,6 +1072,7 @@ static NSArray<NSNumber *> *NeuralValidatedPCKeys(id keys) {
             if (decision!=NeuralPredict) {
                 [self resetVisualForecast];
                 if (decision==NeuralSkipMotion) {
+                    if (self.clearStickHandler) self.clearStickHandler();
                     _cameraFilter=(NeuralOneEuro){0};
                     return;
                 }
