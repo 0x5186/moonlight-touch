@@ -88,7 +88,6 @@ static NSUInteger NeuralEffectiveFPS(NSUInteger target) {
     NSProcessInfo *info = NSProcessInfo.processInfo;
     if (@available(iOS 11.0, *)) {
         if (info.thermalState == NSProcessInfoThermalStateCritical) return 0;
-        if (info.thermalState == NSProcessInfoThermalStateSerious) return MIN(target, 15);
     }
     return info.lowPowerModeEnabled ? MIN(target, 15) : target;
 }
@@ -1853,7 +1852,7 @@ static NSArray<NSNumber *> *NeuralValidatedPCKeys(id keys) {
             if (_processedIntervals > 1 && processedFPS < effective * 0.7 && effective > 0) [report appendString:_detectionMode ? @"\nConseil : essayer la détection à 15 i/s si le flux perd en fluidité." : @"\nConseil : essayer le mode 30 i/s si le flux perd en fluidité."];
         } else [report appendString:@"\nJoue quelques secondes, puis rouvre ce menu pour obtenir les mesures."];
         if (!effective) [report appendString:@"\nAnalyse suspendue : température critique."];
-        else if (effective < _target) [report appendString:@"\nCadence réduite : température ou économie d’énergie."];
+        else if (effective < _target) [report appendString:@"\nCadence réduite : économie d’énergie."];
         if (_detectionMode) {
             double fps = _detectorIntervalSum > 0 ? _detectorIntervals/_detectorIntervalSum : 0;
             double mean = _detectorRuns ? _detectorDuration*1000.0/_detectorRuns : 0;
