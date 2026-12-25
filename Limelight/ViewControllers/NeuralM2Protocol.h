@@ -44,7 +44,7 @@ static inline void NeuralM2AuthMessage(const uint8_t server[16],const uint8_t cl
 /// 0x03 is VK_CANCEL, not the middle mouse button.
 static inline bool NeuralM2ValidTriggerKey(unsigned key) {
     return key==1 || key==2 || key==4 || key==5 || key==6 ||
-           (key>=0x70 && key<=0x7b) || (key>=0xa0 && key<=0xa5);
+           (key>=0x70 && key<=0x7b) || (key>=0xa0 && key<=0xa5) || (key>=0xc3 && key<=0xd2);
 }
 static inline void NeuralM2KeyAuthMessage(const uint8_t server[16],const uint8_t client[16],
                                           uint8_t key,uint8_t out[NeuralM2KeyAuthMessageSize]) {

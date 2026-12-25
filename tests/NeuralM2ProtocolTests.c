@@ -21,7 +21,7 @@ int main(void) {
     assert(!memcmp(auth,"M2C1",4) && auth[4]==1 && auth[20]==2);
     for (unsigned key=0;key<256;key++) {
         bool expected=key==1 || key==2 || key==4 || key==5 || key==6 ||
-                      (key>=0x70 && key<=0x7b) || (key>=0xa0 && key<=0xa5);
+                      (key>=0x70 && key<=0x7b) || (key>=0xa0 && key<=0xa5) || (key>=0xc3 && key<=0xd2);
         assert(NeuralM2ValidTriggerKey(key)==expected);
     }
     assert(!NeuralM2ValidTriggerKey(256));

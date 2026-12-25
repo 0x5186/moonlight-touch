@@ -3,7 +3,7 @@
 # Up to six explicitly selected non-text shortcuts are polled only in an authenticated session.
 # Transmit one aggregated OR state, never the individual key states.
 [CmdletBinding()]
-param([string]$BindAddress)
+param([string]$BindAddress, [ValidateRange(0,3)][int]$ControllerIndex=0)
 $ErrorActionPreference = 'Stop'
 if (-not $BindAddress) {
     Get-NetIPAddress -AddressFamily IPv4 -AddressState Preferred |
@@ -30,11 +30,28 @@ using System.Text;
 public static class NeuralM2Host {
     [DllImport("user32.dll")]
     private static extern short GetAsyncKeyState(int key);
+    [StructLayout(LayoutKind.Sequential)]
+    private struct PadState {
+        public uint Packet;
+        public ushort Buttons;
+        public byte Left, Right;
+        public short LX, LY, RX, RY;
+    }
+    [DllImport("xinput1_4.dll", ExactSpelling=true)]
+    private static extern uint XInputGetState(uint index, out PadState state);
+    private static readonly int[] PadMasks={
+        0x1000,0x2000,0x4000,0x8000,0x0200,0x0100,0,0,
+        1,2,4,8,0x10,0x20,0x40,0x80
+    };
+    private static readonly string[] PadNames={"A","B","X","Y","RB","LB","LT","RT",
+        "Up","Down","Left","Right","Menu","View","LS","RS"};
+    private static bool IsPad(int key) { return key>=0xc3 && key<=0xd2; }
     public static bool ValidTriggerKey(int key) {
-        return key==1 || key==2 || key==4 || key==5 || key==6 ||
+        return IsPad(key) || key==1 || key==2 || key==4 || key==5 || key==6 ||
                (key>=0x70 && key<=0x7b) || (key>=0xa0 && key<=0xa5);
     }
     public static string TriggerName(int key) {
+        if (IsPad(key)) return "Pad "+PadNames[key-0xc3];
         switch (key) {
             case 1:return "M1";
             case 2:return "M2";
@@ -53,7 +70,7 @@ public static class NeuralM2Host {
     }
     public static bool TriggerDown(int key) {
         // High bit only; never enumerate keys, capture typed text or suppress input.
-        if (!ValidTriggerKey(key)) throw new IOException("Unsupported shortcut.");
+        if (IsPad(key) || !ValidTriggerKey(key)) throw new IOException("Unsupported shortcut.");
         return (GetAsyncKeyState(key) & 0x8000) != 0;
     }
     public const int MaxTriggerKeys=6;
@@ -68,9 +85,20 @@ public static class NeuralM2Host {
         }
         return true;
     }
-    public static bool AnyTriggerDown(int[] keys) {
-        bool pressed=false;
-        foreach (int key in keys) pressed |= TriggerDown(key);
+    public static bool AnyTriggerDown(int[] keys, int index) {
+        bool pressed=false, sampled=false, connected=false;
+        PadState pad=new PadState();
+        foreach (int key in keys) {
+            if (!IsPad(key)) { pressed |= TriggerDown(key); continue; }
+            if (!sampled) {
+                connected=XInputGetState((uint)index,out pad)==0;
+                sampled=true;
+            }
+            if (!connected) continue;
+            if (key==0xc9) pressed |= pad.Left>30;
+            else if (key==0xca) pressed |= pad.Right>30;
+            else pressed |= (pad.Buttons & PadMasks[key-0xc3])!=0;
+        }
         return pressed;
     }
     public static string TriggerNames(int[] keys) {
@@ -224,7 +252,7 @@ try {
     Write-Host "PC IPv4 : $BindAddress"
     Write-Host "Enter this IP on your iPhone to request pairing; a four-digit PIN will appear here."
     Write-Host "Keep this window open; Ctrl+C stops the companion."
-    Write-Host "Up to six selected mouse/function/modifier keys are polled during follow. Only their combined pressed state is sent; no text keys."
+    Write-Host "Up to six selected mouse, function, modifier or XInput buttons are polled during follow. Only their combined pressed state is sent; no text keys."
     Write-Host "Normal Windows input is unchanged."
     while ($true) {
         if (-not $listener.Pending()) { Start-Sleep -Milliseconds 50; continue }
@@ -242,7 +270,7 @@ try {
                 Write-Host "PIN : $($pair.Pin)"
                 Write-Host "Enter this PIN on your iPhone within 60 seconds."
                 [NeuralM2Host]::VerifyPairClient($stream,$pair.Key)
-                Write-Host "Only if YOUR iPhone says PIN correct: press Y to approve its access to the combined state of up to six selected mouse/function/modifier keys during follow, or N to refuse (55 seconds)."
+                Write-Host "Only if YOUR iPhone says PIN correct: press Y to approve its access to the combined state of up to six selected mouse, function, modifier or XInput buttons during follow, or N to refuse (55 seconds)."
                 $approved=$false
                 $approvalClock=[Diagnostics.Stopwatch]::StartNew()
                 while ($approvalClock.ElapsedMilliseconds -lt 55000) {
@@ -267,13 +295,13 @@ try {
             }
             if (($mode -ne 83 -and $mode -ne 75 -and $mode -ne 76) -or $null -eq $key) { throw 'Pairing required.' }
             $session=[NeuralM2Host]::Authenticate($stream,$key,$mode)
-            Write-Host "iPhone authenticated. Follow shortcuts: $([NeuralM2Host]::TriggerNames($session.TriggerKeys))"
+            Write-Host "iPhone authenticated. XInput slot $ControllerIndex. Follow shortcuts: $([NeuralM2Host]::TriggerNames($session.TriggerKeys))"
             [long]$sequence=0
             $previous=-1
             $clock=[Diagnostics.Stopwatch]::StartNew()
             [long]$lastSent=-50
             while ($true) {
-                $pressed=[NeuralM2Host]::AnyTriggerDown($session.TriggerKeys)
+                $pressed=[NeuralM2Host]::AnyTriggerDown($session.TriggerKeys,$ControllerIndex)
                 $state=[int]$pressed
                 $now=$clock.ElapsedMilliseconds
                 if ($state -ne $previous -or $now-$lastSent -ge 50) {

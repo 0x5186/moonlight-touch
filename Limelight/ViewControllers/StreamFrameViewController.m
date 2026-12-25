@@ -295,7 +295,8 @@ typedef NS_ENUM(NSInteger, TouchMenuPage) {
     self.groups=@[
         @[@1,@2,@4,@5,@6],
         @[@0x70,@0x71,@0x72,@0x73,@0x74,@0x75,@0x76,@0x77,@0x78,@0x79,@0x7a,@0x7b],
-        @[@0xa0,@0xa1,@0xa2,@0xa3,@0xa4,@0xa5]];
+        @[@0xa0,@0xa1,@0xa2,@0xa3,@0xa4,@0xa5],
+        @[@0xc3,@0xc4,@0xc5,@0xc6,@0xc7,@0xc8,@0xc9,@0xca,@0xcb,@0xcc,@0xcd,@0xce,@0xcf,@0xd0,@0xd1,@0xd2]];
     self.selectedKeys=[NSMutableSet setWithArray:[self.neuralCoach pcFollowKeys] ?: @[]];
     self.navigationItem.rightBarButtonItem=[[UIBarButtonItem alloc] initWithTitle:@"Enregistrer" style:UIBarButtonItemStyleDone target:self action:@selector(savePCKeys)];
     self.tableView.backgroundColor=[UIColor colorWithWhite:.075 alpha:1];
@@ -314,7 +315,7 @@ typedef NS_ENUM(NSInteger, TouchMenuPage) {
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return self.groups.count; }
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section { return self.groups[section].count; }
 - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
-    return @[@"Souris",@"Touches de fonction",@"Modificateurs"][section];
+    return @[@"Souris",@"Touches de fonction",@"Modificateurs",@"Manette PC · XInput"][section];
 }
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
     return section==0?@"Maintenir une touche cochée suffit. Relâche toutes les touches cochées pour arrêter. Aucune sélection = suivi tactile uniquement.":nil;
@@ -379,7 +380,7 @@ static NSArray<NSString *> *NeuralPadButtonNames(void) {
 static NSString *NeuralPadButtonTitle(void) {
     NSArray<NSString *> *names=NeuralPadButtonNames();
     NSUInteger index=[NSUserDefaults.standardUserDefaults integerForKey:@"NeuralFollowPadButton"];
-    return [@"Manette · " stringByAppendingString:names[index<names.count ? index : 0]];
+    return [@"Manette iOS · " stringByAppendingString:names[index<names.count ? index : 0]];
 }
 
 @implementation TouchStreamSettingsController
@@ -448,7 +449,7 @@ static NSString *NeuralPadButtonTitle(void) {
                 [self slider:@"NeuralRelativeSmoothing" title:@"Lissage" detail:@"Plus élevé = mouvement plus progressif, mais plus lent à réagir." min:0 max:90 step:5 fallback:50 unit:@" %"]]],
             [self group:@"Raccourci de suivi PC · réseau local" rows:@[
                 [self item:@"neuralM2Pair" title:@"Associer le PC" detail:[self.neuralCoach isM2BridgeConfigured]?[NSString stringWithFormat:@"Hôte %@ configuré pour cette session. Le compagnon se connecte uniquement en mode suivi.",[self.neuralCoach m2BridgeHost]]:@"Lance le compagnon Windows, saisis son IP puis le PIN à quatre chiffres et valide sur le PC. La touche Windows reste normale." kind:@"link"],
-                [self item:@"neuralPCKey" title:@"Touches Suivre" detail:[NSString stringWithFormat:@"%@ · jusqu’à %lu touches, une seule suffit. Compagnon V0.14 requis pour plusieurs touches.",[self.neuralCoach pcFollowKeyLabel],(unsigned long)[MoonlightNeuralCoach pcFollowKeyLimit]] kind:@"link"],
+                [self item:@"neuralPCKey" title:@"Touches Suivre" detail:[NSString stringWithFormat:@"%@ · jusqu’à %lu touches, une seule suffit. Pour la manette PC, utilise le compagnon Windows avec XInput.",[self.neuralCoach pcFollowKeyLabel],(unsigned long)[MoonlightNeuralCoach pcFollowKeyLimit]] kind:@"link"],
                 [self item:@"neuralM2Clear" title:@"Déconnecter le PC" detail:@"Désactive la liaison et oublie la clé de cette session." kind:@"link"]]],
             [self group:@"Analyse locale" rows:@[
                 [self item:@"neural30" title:@"Démarrer / passer à 30 i/s" detail:@"Mode recommandé. Capture de l’écran de Moonlight après autorisation iOS." kind:@"link"],
