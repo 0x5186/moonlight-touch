@@ -617,6 +617,7 @@ static NSArray<NSNumber *> *NeuralValidatedPCKeys(id keys) {
     double _trackingStart, _lastTrackingFrame;
     NeuralDetectedObject *_lockedObject;
     NeuralTrackContinuity _trackingContinuity;
+    NeuralAntiShake _antiShake;
     CGRect _trackingDisplayRect;
     // Forecast history uses measured boxes only.
     NeuralDetectedObject *_forecastPrevious;
@@ -878,6 +879,7 @@ static NSArray<NSNumber *> *NeuralValidatedPCKeys(id keys) {
     _lastTrackingFrame=0;
     _lockedObject=nil;
     _trackingContinuity=(NeuralTrackContinuity){0};
+    _antiShake=(NeuralAntiShake){0};
     _trackingDisplayRect=CGRectZero;
     [_trackingButton setTitle:@"Attente" forState:UIControlStateNormal];
     _trackingButton.backgroundColor=[UIColor colorWithRed:.12 green:.43 blue:.75 alpha:.93];
@@ -890,6 +892,7 @@ static NSArray<NSNumber *> *NeuralValidatedPCKeys(id keys) {
     _trackingLost=NO;
     _lockedObject=nil;
     _trackingContinuity=(NeuralTrackContinuity){0};
+    _antiShake=(NeuralAntiShake){0};
     _trackingDisplayRect=CGRectZero;
     _lastTrackingFrame=0;
     [_trackingButton setTitle:@"Suivre" forState:UIControlStateNormal];
@@ -902,6 +905,7 @@ static NSArray<NSNumber *> *NeuralValidatedPCKeys(id keys) {
     _trackingLost=YES;
     _lockedObject=nil;
     _trackingContinuity=(NeuralTrackContinuity){0};
+    _antiShake=(NeuralAntiShake){0};
     _trackingDisplayRect=CGRectZero;
     [_trackingButton setTitle:@"Arrêt" forState:UIControlStateNormal];
 }
@@ -910,6 +914,7 @@ static NSArray<NSNumber *> *NeuralValidatedPCKeys(id keys) {
     // Short gaps retain a matchable identity and the last display rectangle,
     // but send absolutely no mouse events. After a longer gap the same
     // held button waits for a new valid object near the region center.
+    _antiShake=(NeuralAntiShake){0};
     NeuralTrackingMiss(&_trackingContinuity,now,.7);
     if (!_trackingContinuity.hasLock) {
         _lockedObject=nil;
@@ -996,6 +1001,21 @@ static NSArray<NSNumber *> *NeuralValidatedPCKeys(id keys) {
         return;
     }
     CGRect box=candidate.boundingBox;
+    BOOL resetMotion=!_trackingContinuity.confirmed;
+    if (_trackingRelative && _trackingContinuity.confirmed) {
+        if (frame-_trackingContinuity.lastSeen>.15 && !_antiShake.pendingFrame) {
+            _antiShake=(NeuralAntiShake){0};
+            resetMotion=YES;
+        } else {
+            NeuralMotionDecision decision=NeuralCheckMotion(&_antiShake,
+                NeuralMathRect(_lockedObject.boundingBox),NeuralMathRect(box),frame);
+            if (decision!=NeuralPredict) {
+                [self resetVisualForecast];
+                if (decision==NeuralSkipMotion) return;
+                resetMotion=YES;
+            }
+        }
+    }
     CGRect forecast=_trackingRelative ?
         [self visualForecastWithObjects:@[candidate] frame:frame imageSize:imageSize imageRect:imageRect roi:roi hybrid:NO] : CGRectZero;
     NeuralOverlayRect target=NeuralTrackingTarget(NeuralMathRect(box),NeuralMathRect(forecast),_trackingRelative);
@@ -1004,7 +1024,6 @@ static NSArray<NSNumber *> *NeuralValidatedPCKeys(id keys) {
                              content.origin.y+(1.0-(target.y+target.height/2))*content.size.height);
     CGPoint inParent=[_detectionOverlay convertPoint:point toView:_detectionOverlay.superview];
     // Controller independently checks connection, menu state and video bounds.
-    BOOL resetMotion=!_trackingContinuity.confirmed;
     if (!_cursorHandler || !_cursorHandler(inParent,_trackingRelative,resetMotion)) { [self loseTracking]; return; }
     // Keep the lock and smoothed display anchored to the measurement.
     NeuralOverlayRect blended=NeuralRectBlend(NeuralMathRect(_trackingDisplayRect),NeuralMathRect(box),.65);

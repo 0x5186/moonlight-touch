@@ -127,6 +127,41 @@ static inline NeuralOverlayRect NeuralTrackingTarget(NeuralOverlayRect measured,
 // A missed observation pauses input without ending the user's hold.
 // Retain the identity/last box for a limited grace period, then allow an
 // explicit continued hold to wait for a new detection. Clock is monotonic.
+// Relative camera only. Never replay a previous relative command.
+typedef struct {
+    double dx, dy, pendingFrame;
+    NeuralOverlayRect pending;
+} NeuralAntiShake;
+
+typedef enum { NeuralPredict, NeuralMeasureOnly, NeuralSkipMotion } NeuralMotionDecision;
+
+static inline NeuralMotionDecision NeuralCheckMotion(NeuralAntiShake *state,
+        NeuralOverlayRect stable, NeuralOverlayRect current, double frame) {
+    double dx=current.x-stable.x+(current.width-stable.width)*.5;
+    double dy=current.y-stable.y+(current.height-stable.height)*.5;
+    double distance=hypot(dx,dy);
+    bool large=fmax(fmax(stable.width,stable.height),fmax(current.width,current.height))>=.30;
+    double limit=large ? .055 : .10;
+    bool pending=state->pendingFrame>0 && frame>state->pendingFrame &&
+                 frame-state->pendingFrame<=.10;
+    if (distance>limit) {
+        // Confirm a new center or a fast move continuing in the same direction.
+        double px=state->pending.x-stable.x+(state->pending.width-stable.width)*.5;
+        double py=state->pending.y-stable.y+(state->pending.height-stable.height)*.5;
+        double step=hypot(px,py);
+        bool continuing=pending && dx*px+dy*py>.95*distance*step &&
+                        distance>=step && distance<=2.25*step;
+        if (!pending || (!continuing && NeuralRectCenterDistanceSquared(state->pending,current)>.035*.035)) {
+            state->pending=current;
+            state->pendingFrame=frame;
+            return NeuralSkipMotion;
+        }
+    }
+    bool reversal=large && dx*state->dx+dy*state->dy<0;
+    *state=(NeuralAntiShake){.dx=dx,.dy=dy};
+    return pending || reversal ? NeuralMeasureOnly : NeuralPredict;
+}
+
 typedef struct {
     bool hasLock, confirmed;
     double lastSeen;

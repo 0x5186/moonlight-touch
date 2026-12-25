@@ -129,5 +129,23 @@ int main(void) {
     assert(!NeuralVisualProjectBox((NeuralOverlayRect){.81,.40,.15,.15},
                                    (NeuralOverlayRect){.84,.40,.15,.15},.04,100,&future));
     assert(!NeuralVisualProjectBox(before,after,.04,NAN,&future));
+    NeuralAntiShake guard={0};
+    NeuralOverlayRect center={.3,.3,.4,.4}, right=center, left=center, move=center;
+    right.x+=.12;
+    left.x-=.12;
+    move.x+=.02;
+    assert(NeuralCheckMotion(&guard,center,move,1)==NeuralPredict);
+    assert(NeuralCheckMotion(&guard,move,center,1.02)==NeuralMeasureOnly);
+    assert(NeuralCheckMotion(&guard,center,right,1.04)==NeuralSkipMotion);
+    assert(NeuralCheckMotion(&guard,center,left,1.06)==NeuralSkipMotion);
+    assert(NeuralCheckMotion(&guard,center,center,1.08)==NeuralMeasureOnly);
+    assert(NeuralCheckMotion(&guard,center,right,1.10)==NeuralSkipMotion);
+    assert(NeuralCheckMotion(&guard,center,right,1.12)==NeuralMeasureOnly);
+    assert(NeuralCheckMotion(&guard,right,center,1.14)==NeuralSkipMotion);
+    assert(NeuralCheckMotion(&guard,right,center,1.26)==NeuralSkipMotion);
+    assert(NeuralCheckMotion(&guard,right,left,1.28)==NeuralMeasureOnly);
+    guard=(NeuralAntiShake){0};
+    assert(NeuralCheckMotion(&guard,before,after,2)==NeuralPredict);
+    assert(NeuralCheckMotion(&guard,after,before,2.02)==NeuralPredict);
     return 0;
 }
