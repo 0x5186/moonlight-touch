@@ -4,6 +4,13 @@
 #include <math.h>
 #include <stdbool.h>
 
+// Only a fresh press after a neutral sample can start a controller hold.
+static inline bool NeuralPadPress(bool *armed,bool changed,bool down) {
+    bool begin=!changed && *armed && down;
+    *armed=!down;
+    return begin;
+}
+
 // Vision rectangles use a normalized lower-left origin. Only project a whole
 // screen capture onto a full-screen overlay with the same aspect ratio.
 typedef struct {

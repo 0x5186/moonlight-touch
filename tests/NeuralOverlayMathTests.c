@@ -167,5 +167,13 @@ int main(void) {
         assert(near(NeuralFilterTarget(&filter,left,2+2*dt,true).x,left.x));
         assert(near(NeuralFilterTarget(&filter,right,3,false).x,right.x));
     }
+    bool armed=false;
+    assert(!NeuralPadPress(&armed,true,true)); // already held on connection
+    assert(!NeuralPadPress(&armed,false,true));
+    assert(!NeuralPadPress(&armed,false,false));
+    assert(NeuralPadPress(&armed,false,true));
+    assert(!NeuralPadPress(&armed,false,true)); // no repeat
+    assert(!NeuralPadPress(&armed,false,false));
+    assert(!NeuralPadPress(&armed,true,true)); // controller or binding changed
     return 0;
 }

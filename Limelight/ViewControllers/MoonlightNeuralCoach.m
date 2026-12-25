@@ -18,6 +18,7 @@
 #import <ImageIO/ImageIO.h>
 #import <CoreImage/CoreImage.h>
 #import <UIKit/UIKit.h>
+#import <GameController/GameController.h>
 #import <CoreGraphics/CoreGraphics.h>
 #import <ReplayKit/ReplayKit.h>
 #import <Vision/Vision.h>
@@ -630,6 +631,10 @@ static NSArray<NSNumber *> *NeuralValidatedPCKeys(id keys) {
     NSData *_m2Key;
     NeuralM2Session *_m2Session, *_m2PairSession;
     BOOL _m2Connected, _trackingOwnerM2;
+    BOOL _trackingOwnerPad;
+    bool _padArmed;
+    GCController *_followPad;
+    NSInteger _padBinding;
     NeuralM2Trigger _m2Trigger;
     // Protected by @synchronized(self): capture gates and statistics.
     BOOL _accepting, _paused, _busy, _hasPrevious, _usingDecodedVideo;
@@ -866,8 +871,39 @@ static NSArray<NSNumber *> *NeuralValidatedPCKeys(id keys) {
     };
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY,0), ^{ [session run]; });
 }
+// Read the live profile on the overlay tick, leaving ControllerSupport's
+// handlers and normal forwarding to the host intact.
+- (void)pollRelativeFollowButton {
+    NSInteger binding=[NSUserDefaults.standardUserDefaults integerForKey:@"NeuralFollowPadButton"];
+    GCController *pad=nil;
+    if (binding && UIApplication.sharedApplication.applicationState==UIApplicationStateActive) {
+        for (GCController *candidate in [GCController controllers]) {
+            if (candidate.extendedGamepad) { pad=candidate; break; }
+        }
+    }
+    BOOL changed=pad!=_followPad || binding!=_padBinding;
+    GCExtendedGamepad *profile=pad.extendedGamepad;
+    GCControllerButtonInput *button=nil;
+    switch (binding) {
+        case 1: button=profile.leftTrigger; break;
+        case 2: button=profile.rightTrigger; break;
+        case 3: button=profile.leftShoulder; break;
+        case 4: button=profile.rightShoulder; break;
+        case 5: button=profile.buttonA; break;
+        case 6: button=profile.buttonB; break;
+        case 7: button=profile.buttonX; break;
+        case 8: button=profile.buttonY; break;
+    }
+    BOOL down=button.isPressed;
+    if (_trackingOwnerPad && (changed || !down)) [self trackingReleased];
+    _followPad=pad;
+    _padBinding=binding;
+    if (button && NeuralPadPress(&_padArmed,changed,down) && [self beginTrackingWithM2:NO])
+        _trackingOwnerPad=YES;
+}
+
 - (void)trackingPressed { [self beginTrackingWithM2:NO]; }
-- (void)trackingTouchReleased { if (!_trackingOwnerM2) [self trackingReleased]; }
+- (void)trackingTouchReleased { if (!_trackingOwnerM2 && !_trackingOwnerPad) [self trackingReleased]; }
 - (BOOL)beginTrackingWithM2:(BOOL)m2 {
     if (_trackingHeld || !_trackingEnabled || !_wanted || _state!=NeuralRunning || !_cursorHandler ||
         UIApplication.sharedApplication.applicationState!=UIApplicationStateActive) return NO;
@@ -889,6 +925,9 @@ static NSArray<NSNumber *> *NeuralValidatedPCKeys(id keys) {
 - (void)trackingReleased {
     if (_trackingRelative) [self resetVisualForecast];
     _trackingOwnerM2=NO;
+    _trackingOwnerPad=NO;
+    _padArmed=false;
+    _followPad=nil;
     _trackingHeld=NO;
     _trackingLost=NO;
     _lockedObject=nil;
@@ -1092,6 +1131,7 @@ static NSArray<NSNumber *> *NeuralValidatedPCKeys(id keys) {
     }
     _trackingButton.hidden=!_trackingEnabled || _state!=NeuralRunning || !_cursorHandler;
     BOOL hybrid; @synchronized(self) { hybrid=_hybridMode; }
+    if (!hybrid && _trackingRelative) [self pollRelativeFollowButton];
     if (!hybrid) [self updateTrackingWithObjects:observations frame:frame imageSize:imageSize imageRect:imageRect roi:roi];
     NeuralDetectedObject *confirmed=_trackingContinuity.confirmed?_lockedObject:nil;
     NeuralDetectedObject *waiting=_trackingContinuity.hasLock && !_trackingContinuity.confirmed?_lockedObject:nil;

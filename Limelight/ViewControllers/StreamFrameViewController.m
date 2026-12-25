@@ -371,6 +371,17 @@ static BOOL NeuralIsDetectionAction(NSString *action) {
            [action isEqualToString:@"neuralTrack30"] || [action isEqualToString:@"neuralRelative30"];
 }
 
+static NSArray<NSString *> *NeuralPadButtonNames(void) {
+    return @[@"Désactivé", @"LT / L2", @"RT / R2", @"LB / L1", @"RB / R1",
+             @"A / Croix", @"B / Rond", @"X / Carré", @"Y / Triangle"];
+}
+
+static NSString *NeuralPadButtonTitle(void) {
+    NSArray<NSString *> *names=NeuralPadButtonNames();
+    NSUInteger index=[NSUserDefaults.standardUserDefaults integerForKey:@"NeuralFollowPadButton"];
+    return [@"Manette · " stringByAppendingString:names[index<names.count ? index : 0]];
+}
+
 @implementation TouchStreamSettingsController
 
 - (NSDictionary *)item:(NSString *)key title:(NSString *)title detail:(NSString *)detail kind:(NSString *)kind {
@@ -431,6 +442,7 @@ static BOOL NeuralIsDetectionAction(NSString *action) {
                 [self item:@"neuralTrack30" title:@"Suivi du curseur absolu" detail:@"Pour le bureau : direct jusqu’à 60 i/s ou ReplayKit 30 i/s. Maintiens Suivre. Aucun clic." kind:@"link"]]],
             [self group:@"Démo 3D personnelle · caméra relative" rows:@[
                 [self item:@"neuralRelative30" title:@"Activer le suivi relatif" detail:@"Pour ta démo 3D personnelle à souris verrouillée : direct jusqu’à 60 i/s ou ReplayKit 30 i/s. Ne pas utiliser pour le bureau." kind:@"link"],
+                [self item:@"neuralFollowPad" title:NeuralPadButtonTitle() detail:@"Maintiens le bouton pour suivre en 3D. Le PC reçoit aussi la commande." kind:@"link"],
                 [self slider:@"NeuralRelativeMaxStep" title:@"Déplacement maximal" detail:@"Limite par image et par axe. Commence à 16, puis augmente progressivement." min:1 max:NeuralRelativeMaxStepLimit step:1 fallback:16 unit:@" unités"],
                 [self slider:@"NeuralRelativeGain" title:@"Réactivité" detail:@"Augmente la correction pour un même écart. Garde la limite de déplacement." min:100 max:400 step:25 fallback:200 unit:@" %"],
                 [self slider:@"NeuralRelativeSmoothing" title:@"Lissage" detail:@"Plus élevé = mouvement plus progressif, mais plus lent à réagir." min:0 max:90 step:5 fallback:50 unit:@" %"]]],
@@ -891,6 +903,21 @@ static BOOL NeuralIsDetectionAction(NSString *action) {
     else if ([key isEqualToString:@"profiles"]) [self openPage:TouchMenuProfiles];
     else if ([key isEqualToString:@"neural"]) [self openPage:TouchMenuNeural];
     else if ([key isEqualToString:@"neuralPCKey"]) [self chooseNeuralPCKey];
+    else if ([key isEqualToString:@"neuralFollowPad"]) {
+        UIAlertController *dialog=[UIAlertController alertControllerWithTitle:@"Suivi relatif à la manette"
+            message:@"Choisis un bouton libre sur la première manette connectée à l’iPhone ou à l’iPad."
+            preferredStyle:UIAlertControllerStyleAlert];
+        __weak TouchStreamSettingsController *weakSelf=self;
+        NSArray<NSString *> *names=NeuralPadButtonNames();
+        for (NSUInteger index=0;index<names.count;index++) {
+            [dialog addAction:[UIAlertAction actionWithTitle:names[index] style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+                [NSUserDefaults.standardUserDefaults setInteger:index forKey:@"NeuralFollowPadButton"];
+                [weakSelf reloadPage];
+            }]];
+        }
+        [dialog addAction:[UIAlertAction actionWithTitle:@"Annuler" style:UIAlertActionStyleCancel handler:nil]];
+        [self presentViewController:dialog animated:YES completion:nil];
+    }
     else if ([key isEqualToString:@"neuralM2Pair"]) [self configureNeuralM2Bridge];
     else if ([key isEqualToString:@"neuralM2Clear"]) {
         [self.neuralCoach clearM2Bridge];
