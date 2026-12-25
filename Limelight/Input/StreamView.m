@@ -47,6 +47,7 @@ static const double X1_MOUSE_SPEED_DIVISOR = 2.5;
     float streamAspectRatio;
     NeuralStick neuralStick;
     NeuralRelativeMotion followMouse;
+    NSString *followStatus;
     __weak ControllerSupport *neuralSupport;
     
     // iOS 13.4 mouse support
@@ -204,8 +205,23 @@ static const double X1_MOUSE_SPEED_DIVISOR = 2.5;
 }
 
 - (BOOL)isMNKMode { return [onScreenControls isMNKMode]; }
-- (void)setMNKMode:(BOOL)enabled { [onScreenControls setMNKMode:enabled]; }
-- (void)applyTouchProfileMode:(BOOL)mnk { [onScreenControls applyTouchProfileMode:mnk]; }
+- (void)setMNKMode:(BOOL)enabled {
+    [onScreenControls setMNKMode:enabled];
+#if !TARGET_OS_TV
+    [self clearNeuralStick];
+    [NSUserDefaults.standardUserDefaults removeObjectForKey:@"NeuralMouseOutput"];
+#endif
+}
+- (void)applyTouchProfileMode:(BOOL)mnk {
+    BOOL changed=[self isMNKMode]!=mnk;
+    [onScreenControls applyTouchProfileMode:mnk];
+#if !TARGET_OS_TV
+    if (changed) {
+        [self clearNeuralStick];
+        [NSUserDefaults.standardUserDefaults removeObjectForKey:@"NeuralMouseOutput"];
+    }
+#endif
+}
 - (void)releaseTouchInputs { [onScreenControls releaseTouchInputs]; }
 - (void)beginHUDEditing { [onScreenControls beginHUDEditing]; }
 - (NSArray<NSString *> *)mnkSlots { return [onScreenControls mnkSlots]; }
@@ -693,7 +709,17 @@ static const double X1_MOUSE_SPEED_DIVISOR = 2.5;
     return LiSendMousePositionEvent(x,y,width,height)==0;
 }
 
+- (BOOL)neuralUsesMouse {
+    NSNumber *override=[NSUserDefaults.standardUserDefaults objectForKey:@"NeuralMouseOutput"];
+    return NeuralUseMouseOutput([self isMNKMode],override!=nil,override.boolValue);
+}
+
+- (NSString *)neuralOutputStatus {
+    return followStatus ?: ([self neuralUsesMouse] ? @"Souris" : @"Stick");
+}
+
 - (void)clearNeuralStick {
+    followStatus=nil;
     neuralStick=(NeuralStick){0};
     followMouse=(NeuralRelativeMotion){0};
     [neuralSupport clearFollowStick];
@@ -717,13 +743,20 @@ static const double X1_MOUSE_SPEED_DIVISOR = 2.5;
     double cap=[defaults objectForKey:@"NeuralStickLimit"]?[defaults doubleForKey:@"NeuralStickLimit"]:75;
     double smooth=[defaults objectForKey:@"NeuralRelativeSmoothing"]?[defaults doubleForKey:@"NeuralRelativeSmoothing"]:50;
     double gain=[defaults objectForKey:@"NeuralRelativeGain"]?[defaults doubleForKey:@"NeuralRelativeGain"]:200;
-    if ([defaults boolForKey:@"NeuralMouseOutput"]) {
+    if ([self neuralUsesMouse]) {
         if (reset) followMouse=(NeuralRelativeMotion){0};
         double step=[defaults objectForKey:@"NeuralRelativeMaxStep"]?[defaults doubleForKey:@"NeuralRelativeMaxStep"]:16;
         NeuralRelativeDelta d=NeuralRelativeMotionStepWithGain(&followMouse,errorX,errorY,step,smooth,gain/100.0);
-        return (!d.x && !d.y) || LiSendMouseMoveEvent((short)d.x,(short)d.y)==0;
+        if (!d.x && !d.y) {
+            followStatus=@"Souris 0/0";
+            return YES;
+        }
+        BOOL ok=LiSendMouseMoveEvent((short)d.x,(short)d.y)==0;
+        followStatus=ok ? [NSString stringWithFormat:@"Souris %d/%d",d.x,d.y] : @"Erreur souris";
+        return ok;
     }
     neuralStick=NeuralFollowStick(neuralStick,errorX,errorY,cap,smooth,gain/100.0);
+    followStatus=[NSString stringWithFormat:@"Stick %.0f %%",100*hypot(neuralStick.x,neuralStick.y)/32767];
     return [neuralSupport setFollowStickX:(short)lround(neuralStick.x) y:(short)lround(neuralStick.y)];
 }
 

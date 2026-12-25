@@ -264,6 +264,11 @@ static inline unsigned int NeuralFollowTargetFPS(bool directRequested,bool direc
     return directAvailable && !runningReplayKit ? 60 : 30;
 }
 
+// A manual selection is valid until the control mode changes.
+static inline bool NeuralUseMouseOutput(bool keyboardMouse,bool hasSelection,bool mouseSelected) {
+    return hasSelection ? mouseSelected : keyboardMouse;
+}
+
 enum { NeuralRelativeMaxStepLimit = 160 };
 
 // Pointer-lock demo applications consume small relative motion counts, not

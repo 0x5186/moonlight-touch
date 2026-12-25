@@ -1163,6 +1163,10 @@ static NSArray<NSNumber *> *NeuralValidatedPCKeys(id keys) {
                      _m2Trigger.ready ? @"PC prêt" : @"PC relâcher";
         status=[NSString stringWithFormat:@"%@ • %@",pc,status];
     }
+    if (_trackingRelative && self.relativeOutputStatus) {
+        NSString *output=_trackingLost ? @"Sortie bloquée" : self.relativeOutputStatus();
+        status=[NSString stringWithFormat:@"%@ • %@",output,status];
+    }
     CGRect forecast=(_trackingRelative && !hybrid) ? _forecastRect :
         [self visualForecastWithObjects:observations frame:frame imageSize:imageSize imageRect:imageRect roi:roi hybrid:hybrid];
     if (!CGRectIsEmpty(forecast)) status=[status stringByAppendingString:(_trackingRelative ? @" • suivi prédictif" : @" • prévision visuelle")];

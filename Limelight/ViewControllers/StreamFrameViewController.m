@@ -443,7 +443,7 @@ static NSString *NeuralPadButtonTitle(void) {
                 [self item:@"neuralTrack30" title:@"Suivi du curseur absolu" detail:@"Pour le bureau : direct jusqu’à 60 i/s ou ReplayKit 30 i/s. Maintiens Suivre. Aucun clic." kind:@"link"]]],
             [self group:@"Démo 3D personnelle · caméra relative" rows:@[
                 [self item:@"neuralRelative30" title:@"Activer le suivi relatif" detail:@"Maintiens Suivre ou un raccourci PC après avoir fermé le menu." kind:@"link"],
-                [self item:@"neuralOutput" title:[NSUserDefaults.standardUserDefaults boolForKey:@"NeuralMouseOutput"]?@"Sortie · souris relative":@"Sortie · stick droit virtuel" detail:@"Toucher pour changer la sortie, indépendamment du bouton de suivi." kind:@"link"],
+                [self item:@"neuralOutput" title:[self.streamView neuralUsesMouse]?@"Sortie · souris relative":@"Sortie · stick droit virtuel" detail:@"Toucher pour changer la sortie jusqu’au prochain changement de mode de contrôle." kind:@"link"],
                 [self item:@"neuralFollowPad" title:NeuralPadButtonTitle() detail:@"Maintiens le bouton pour suivre en 3D. Le PC reçoit aussi la commande." kind:@"link"],
                 [self slider:@"NeuralStickLimit" title:@"Inclinaison maximale" detail:@"Amplitude du stick droit virtuel." min:1 max:100 step:1 fallback:75 unit:@" %"],
                 [self slider:@"NeuralRelativeGain" title:@"Réactivité" detail:@"Augmente la correction pour un même écart. Respecte la limite du stick." min:100 max:400 step:25 fallback:200 unit:@" %"],
@@ -907,7 +907,8 @@ static NSString *NeuralPadButtonTitle(void) {
     else if ([key isEqualToString:@"neuralPCKey"]) [self chooseNeuralPCKey];
     else if ([key isEqualToString:@"neuralOutput"]) {
         NSUserDefaults *defaults=NSUserDefaults.standardUserDefaults;
-        [defaults setBool:![defaults boolForKey:@"NeuralMouseOutput"] forKey:@"NeuralMouseOutput"];
+        [self.streamView clearNeuralStick];
+        [defaults setBool:![self.streamView neuralUsesMouse] forKey:@"NeuralMouseOutput"];
         [self reloadPage];
     }
     else if ([key isEqualToString:@"neuralFollowPad"]) {
@@ -1188,6 +1189,10 @@ static NSString *NeuralPadButtonTitle(void) {
 #if !TARGET_OS_TV
     [_neuralCoach attachDetectionOverlayToView:self.view];
     __weak StreamFrameViewController *weakNeuralSelf=self;
+    _neuralCoach.relativeOutputStatus=^NSString *{
+        StreamFrameViewController *owner=weakNeuralSelf;
+        return owner ? [owner->_streamView neuralOutputStatus] : @"";
+    };
     _neuralCoach.clearStickHandler=^{
         StreamFrameViewController *owner=weakNeuralSelf;
         if (owner) [owner->_streamView clearNeuralStick];

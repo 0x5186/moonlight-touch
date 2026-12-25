@@ -37,6 +37,10 @@ int main(void) {
     assert(!NeuralRectCanContinue(a,far));
     assert(!NeuralRectCanContinue(a,(NeuralOverlayRect){.2,.3,.02,.02}));
     assert(NeuralRectCenterDistanceSquared(a,a)==0);
+    assert(NeuralUseMouseOutput(true,false,false));
+    assert(!NeuralUseMouseOutput(false,false,true));
+    assert(!NeuralUseMouseOutput(true,true,false));
+    assert(NeuralUseMouseOutput(false,true,true));
     NeuralRelativeMotion motion={0};
     NeuralRelativeDelta d=NeuralRelativeMotionStep(&motion,1,-1,4,50);
     assert(d.x==2 && d.y==-2);

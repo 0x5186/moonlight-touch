@@ -39,6 +39,8 @@
 - (void) updateCursorLocation:(CGPoint)location isMouse:(BOOL)isMouse;
 // Absolute desktop pointer only. Reject points outside the video area.
 - (BOOL)sendNeuralCursorPoint:(CGPoint)location;
+- (BOOL)neuralUsesMouse;
+- (NSString *)neuralOutputStatus;
 - (void)clearNeuralStick;
 - (BOOL)sendNeuralStickPoint:(CGPoint)location reset:(BOOL)reset;
 #endif
