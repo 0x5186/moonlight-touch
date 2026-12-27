@@ -257,6 +257,14 @@ static inline unsigned int NeuralFollowTargetFPS(bool directRequested,bool direc
     return directAvailable && !runningReplayKit ? 60 : 30;
 }
 
+// Vision Y grows upward. Keep the requested center inside the video.
+static inline NeuralOverlayRect NeuralRecoilTarget(NeuralOverlayRect target,double percent) {
+    if (!isfinite(percent) || percent==0) return target;
+    double cy=target.y+target.height*.5-NeuralClamp(percent,-20,20)/100;
+    target.y=NeuralClamp(cy,.0001,.9999)-target.height*.5;
+    return target;
+}
+
 enum { NeuralRelativeMaxStepLimit = 160 };
 
 // Pointer-lock demo applications consume small relative motion counts, not

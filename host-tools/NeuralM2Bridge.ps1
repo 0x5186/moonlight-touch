@@ -1,7 +1,7 @@
 # Private-LAN companion for your own Moonlight session. No input injection,
 # hooks, mouse movement, text-key capture, driver installation or port mapping.
 # Up to six explicitly selected non-text shortcuts are polled only in an authenticated session.
-# Transmit one aggregated OR state, never the individual key states.
+# Optional R mode sends the aggregate follow state and one selected recoil modifier.
 [CmdletBinding()]
 param([string]$BindAddress)
 $ErrorActionPreference = 'Stop'
@@ -175,37 +175,41 @@ public static class NeuralM2Host {
     public sealed class StateSession {
         public byte[] Nonces;
         public int[] TriggerKeys;
+        public int RecoilKey;
     }
     public static StateSession Authenticate(NetworkStream stream,byte[] key,int mode) {
+        bool dual=mode==82;
         bool multi=mode==76;
         bool custom=mode==75;
-        if (!multi && !custom && mode!=83) throw new IOException("Unknown shortcut mode.");
+        if (!dual && !multi && !custom && mode!=83) throw new IOException("Unknown shortcut mode.");
         byte[] server=RandomBytes(16);
         stream.Write(server,0,server.Length);
-        int keyBytes=multi?MaxTriggerKeys:(custom?1:0);
+        int keyBytes=dual?MaxTriggerKeys+1:multi?MaxTriggerKeys:(custom?1:0);
         byte[] reply=ReadExact(stream,48+keyBytes);
         byte[] nonces=new byte[32];
         Buffer.BlockCopy(server,0,nonces,0,16);
         Buffer.BlockCopy(reply,0,nonces,16,16);
         byte[] selected=new byte[MaxTriggerKeys];
-        if (keyBytes>0) Buffer.BlockCopy(reply,16,selected,0,keyBytes);
+        if (keyBytes>0) Buffer.BlockCopy(reply,16,selected,0,Math.Min(keyBytes,MaxTriggerKeys));
         else selected[0]=2;
-        byte[] message=multi?Join(ASCII("M2L1"),nonces,selected):
+        int recoil=dual?reply[16+MaxTriggerKeys]:0;
+        bool valid=ValidTriggerList(selected) || (dual && Array.TrueForAll(selected,delegate(byte b){return b==0;}));
+        byte[] message=dual?Join(ASCII("M2R1"),nonces,selected,new byte[]{(byte)recoil}):multi?Join(ASCII("M2L1"),nonces,selected):
             (custom?Join(ASCII("M2K1"),nonces,new byte[]{selected[0]}):Join(ASCII("M2C1"),nonces));
         byte[] provided=new byte[32];
         Buffer.BlockCopy(reply,16+keyBytes,provided,0,32);
-        if (!Equal(Tag(key,message),provided) || !ValidTriggerList(selected)) throw new IOException("Authentication failed or unsupported shortcuts.");
+        if (!Equal(Tag(key,message),provided) || !valid || (dual && !ValidTriggerKey(recoil))) throw new IOException("Authentication failed or unsupported shortcuts.");
         int count=0;
         while (count<selected.Length && selected[count]!=0) count++;
         int[] triggers=new int[count];
         for (int i=0;i<count;i++) triggers[i]=selected[i];
-        return new StateSession { Nonces=nonces,TriggerKeys=triggers };
+        return new StateSession { Nonces=nonces,TriggerKeys=triggers,RecoilKey=recoil };
     }
-    public static void SendState(NetworkStream stream,byte[] key,byte[] nonces,long sequence,bool pressed) {
+    public static void SendState(NetworkStream stream,byte[] key,byte[] nonces,long sequence,int state) {
         byte[] packet=new byte[41];
         ulong value=(ulong)sequence;
         for (int i=7;i>=0;i--) { packet[i]=(byte)(value & 255); value>>=8; }
-        packet[8]=(byte)(pressed?1:0);
+        packet[8]=(byte)state;
         byte[] message=new byte[45];
         message[0]=77; message[1]=50; message[2]=83; message[3]=49; // M2S1
         Buffer.BlockCopy(nonces,0,message,4,32);
@@ -220,11 +224,11 @@ $key=$null
 $listener=[Net.Sockets.TcpListener]::new($address,48090)
 try {
     $listener.Start(1)
-    Write-Host "Moonlight Neural PC shortcuts V0.14 - private LAN only"
+    Write-Host "Moonlight Neural PC shortcuts 3D recoil - private LAN only"
     Write-Host "PC IPv4 : $BindAddress"
     Write-Host "Enter this IP on your iPhone to request pairing; a four-digit PIN will appear here."
     Write-Host "Keep this window open; Ctrl+C stops the companion."
-    Write-Host "Up to six selected mouse/function/modifier keys are polled during follow. Only their combined pressed state is sent; no text keys."
+    Write-Host "Up to six selected mouse/function/modifier keys are polled during follow. Optional recoil uses one additional selected shortcut. No text keys."
     Write-Host "Normal Windows input is unchanged."
     while ($true) {
         if (-not $listener.Pending()) { Start-Sleep -Milliseconds 50; continue }
@@ -242,7 +246,7 @@ try {
                 Write-Host "PIN : $($pair.Pin)"
                 Write-Host "Enter this PIN on your iPhone within 60 seconds."
                 [NeuralM2Host]::VerifyPairClient($stream,$pair.Key)
-                Write-Host "Only if YOUR iPhone says PIN correct: press Y to approve its access to the combined state of up to six selected mouse/function/modifier keys during follow, or N to refuse (55 seconds)."
+                Write-Host "Only if YOUR iPhone says PIN correct: press Y to approve its access to the combined state of up to six selected mouse/function/modifier keys and one optional recoil shortcut during follow, or N to refuse (55 seconds)."
                 $approved=$false
                 $approvalClock=[Diagnostics.Stopwatch]::StartNew()
                 while ($approvalClock.ElapsedMilliseconds -lt 55000) {
@@ -265,9 +269,12 @@ try {
                 Write-Host "iPhone paired. Keep this window open."
                 continue
             }
-            if (($mode -ne 83 -and $mode -ne 75 -and $mode -ne 76) -or $null -eq $key) { throw 'Pairing required.' }
+            if (($mode -ne 82 -and $mode -ne 83 -and $mode -ne 75 -and $mode -ne 76) -or $null -eq $key) { throw 'Pairing required.' }
             $session=[NeuralM2Host]::Authenticate($stream,$key,$mode)
             Write-Host "iPhone authenticated. Follow shortcuts: $([NeuralM2Host]::TriggerNames($session.TriggerKeys))"
+            if ($session.RecoilKey) {
+                Write-Host "Recoil shortcut: $([NeuralM2Host]::TriggerName($session.RecoilKey))"
+            }
             [long]$sequence=0
             $previous=-1
             $clock=[Diagnostics.Stopwatch]::StartNew()
@@ -275,10 +282,16 @@ try {
             while ($true) {
                 $pressed=[NeuralM2Host]::AnyTriggerDown($session.TriggerKeys)
                 $state=[int]$pressed
+                if ($session.RecoilKey -and [NeuralM2Host]::TriggerDown($session.RecoilKey)) {
+                    $state=$state -bor 2
+                }
                 $now=$clock.ElapsedMilliseconds
                 if ($state -ne $previous -or $now-$lastSent -ge 50) {
                     $sequence++
-                    [NeuralM2Host]::SendState($stream,$key,$session.Nonces,$sequence,$pressed)
+                    [NeuralM2Host]::SendState($stream,$key,$session.Nonces,$sequence,$state)
+                    if ($session.RecoilKey -and $previous -ne $state) {
+                        Write-Host "Follow $pressed / Recoil $([bool]($state -band 2))"
+                    }
                     $previous=$state
                     $lastSent=$now
                 }

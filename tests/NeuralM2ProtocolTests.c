@@ -81,6 +81,15 @@ int main(void) {
     assert(NeuralM2ParseState(packet,1,&sequence,&pressed) && sequence==2 && !pressed);
     packet[8]=3;
     assert(!NeuralM2ParseState(packet,1,&sequence,&pressed));
+    uint8_t buttons=0;
+    for (unsigned value=0;value<=4;value++) {
+        packet[8]=(uint8_t)value;
+        assert(NeuralM2ParseButtons(packet,1,true,&sequence,&buttons)==(value<4));
+        if (value<4) assert(buttons==value);
+        assert(NeuralM2ParseButtons(packet,1,false,&sequence,&buttons)==(value<2));
+    }
+    packet[8]=3;
+    assert(!NeuralM2ParseButtons(packet,2,true,&sequence,&buttons));
     assert(NeuralM2TagEqual(server,server,sizeof(server)));
     assert(!NeuralM2TagEqual(server,client,sizeof(server)));
     NeuralM2Trigger trigger={0};

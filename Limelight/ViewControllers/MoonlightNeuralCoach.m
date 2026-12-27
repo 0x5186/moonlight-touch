@@ -347,7 +347,8 @@ static NSArray<NeuralDetectedObject *> *NeuralVisionAdvance(NeuralVisionBatch *b
 @property(nonatomic,copy) NSString *host;
 @property(nonatomic,copy) NSData *key;
 @property(nonatomic,copy) NSArray<NSNumber *> *triggerKeys;
-@property(nonatomic,copy) void (^stateChanged)(BOOL connected,BOOL pressed,double eventTime);
+@property(nonatomic) uint8_t recoilKey;
+@property(nonatomic,copy) void (^stateChanged)(BOOL connected,uint8_t buttons,double eventTime);
 @property(atomic) BOOL cancelled;
 @property(atomic,copy) NSString *submittedPIN;
 @property(nonatomic,copy) void (^requestPIN)(void);
@@ -507,30 +508,38 @@ static void NeuralM2PairTag(NSData *key,const char *label,uint8_t out[32]) {
     }
 }
 
-- (void)publishConnected:(BOOL)connected pressed:(BOOL)pressed {
+- (void)publishConnected:(BOOL)connected buttons:(uint8_t)buttons {
     double time=CACurrentMediaTime();
     dispatch_async(dispatch_get_main_queue(), ^{
-        if (!self.cancelled && self.stateChanged) self.stateChanged(connected,pressed,time);
+        if (!self.cancelled && self.stateChanged) self.stateChanged(connected,buttons,time);
     });
 }
 - (void)run {
     while (!self.cancelled) {
         @autoreleasepool {
             int fd=NeuralM2Connect(self);
-            BOOL verified=NO, previous=NO;
+            BOOL verified=NO; uint8_t previous=0;
             if (fd>=0) {
                 NSData *key=self.key;
-                uint8_t server[NeuralM2NonceSize], reply[NeuralM2ListClientPacketSize], auth[NeuralM2ListAuthMessageSize];
+                uint8_t server[NeuralM2NonceSize], reply[NeuralM2ListClientPacketSize+1], auth[NeuralM2ListAuthMessageSize+1];
                 uint8_t keys[NeuralM2MaxTriggerKeys]={0};
                 NSUInteger count=self.triggerKeys.count;
                 for (NSUInteger i=0;i<MIN(count,(NSUInteger)NeuralM2MaxTriggerKeys);i++)
                     keys[i]=self.triggerKeys[i].unsignedCharValue;
-                uint8_t mode=count>1?'L':(keys[0]==2?'S':'K');
-                BOOL ok=count>0 && count<=NeuralM2MaxTriggerKeys && NeuralM2ValidTriggerList(keys) &&
+                uint8_t mode=self.recoilKey?'R':count>1?'L':(keys[0]==2?'S':'K');
+                BOOL ok=count<=NeuralM2MaxTriggerKeys && (count?NeuralM2ValidTriggerList(keys):mode=='R') &&
                     NeuralM2Transfer(fd,&mode,1,YES,.5,self) && NeuralM2Transfer(fd,server,sizeof(server),NO,1.5,self);
                 if (ok) {
                     arc4random_buf(reply,NeuralM2NonceSize);
-                    if (mode=='L') {
+                    if (mode=='R') {
+                        memcpy(reply+16,keys,NeuralM2MaxTriggerKeys);
+                        reply[16+NeuralM2MaxTriggerKeys]=self.recoilKey;
+                        memcpy(auth,"M2R1",4);
+                        memcpy(auth+4,server,16);
+                        memcpy(auth+20,reply,16+NeuralM2MaxTriggerKeys+1);
+                        CCHmac(kCCHmacAlgSHA256,key.bytes,key.length,auth,sizeof(auth),reply+16+NeuralM2MaxTriggerKeys+1);
+                        ok=NeuralM2Transfer(fd,reply,sizeof(reply),YES,.5,self);
+                    } else if (mode=='L') {
                         memcpy(reply+NeuralM2NonceSize,keys,NeuralM2MaxTriggerKeys);
                         NeuralM2ListAuthMessage(server,reply,keys,auth);
                         CCHmac(kCCHmacAlgSHA256,key.bytes,key.length,auth,NeuralM2ListAuthMessageSize,reply+NeuralM2NonceSize+NeuralM2MaxTriggerKeys);
@@ -553,19 +562,19 @@ static void NeuralM2PairTag(NSData *key,const char *label,uint8_t out[32]) {
                     if (!NeuralM2Transfer(fd,packet,sizeof(packet),NO,.35,self)) break;
                     NeuralM2StateMessage(server,reply,packet,message);
                     CCHmac(kCCHmacAlgSHA256,key.bytes,key.length,message,sizeof(message),expected);
-                    uint64_t sequence=0; bool held=false;
+                    uint64_t sequence=0; uint8_t buttons=0;
                     if (!NeuralM2TagEqual(expected,packet+9,sizeof(expected)) ||
-                        !NeuralM2ParseState(packet,lastSequence,&sequence,&held)) break;
+                        !NeuralM2ParseButtons(packet,lastSequence,mode=='R',&sequence,&buttons)) break;
                     lastSequence=sequence;
-                    if (!verified || previous!=(BOOL)held) {
-                        [self publishConnected:YES pressed:(BOOL)held];
-                        previous=(BOOL)held;
+                    if (!verified || previous!=buttons) {
+                        [self publishConnected:YES buttons:buttons];
+                        previous=buttons;
                     }
                     verified=YES;
                 }
                 close(fd);
             }
-            if (verified) [self publishConnected:NO pressed:NO];
+            if (verified) [self publishConnected:NO buttons:0];
         }
         // Throttle reconnections; cancellation is checked throughout the wait.
         for (int i=0;i<10 && !self.cancelled;i++) [NSThread sleepForTimeInterval:.1];
@@ -630,7 +639,7 @@ static NSArray<NSNumber *> *NeuralValidatedPCKeys(id keys) {
     NSData *_m2Key;
     NeuralM2Session *_m2Session, *_m2PairSession;
     BOOL _m2Connected, _trackingOwnerM2;
-    NeuralM2Trigger _m2Trigger;
+    NeuralM2Trigger _m2Trigger, _recoilTrigger;
     // Protected by @synchronized(self): capture gates and statistics.
     BOOL _accepting, _paused, _busy, _hasPrevious, _usingDecodedVideo;
     double _detectorEndToEndSum, _detectorLastEndToEnd;
@@ -836,11 +845,16 @@ static NSArray<NSNumber *> *NeuralValidatedPCKeys(id keys) {
     _m2Session=nil;
     _m2Connected=NO;
     _m2Trigger=(NeuralM2Trigger){0};
+    _recoilTrigger=(NeuralM2Trigger){0};
     if (_trackingOwnerM2) [self trackingReleased];
 }
 - (void)updateM2Bridge {
     NSAssert(NSThread.isMainThread,@"Bridge lifecycle must run on main thread");
-    BOOL allowed=[self isM2BridgeConfigured] && [self pcFollowKeys].count>0 && _trackingEnabled &&
+    NSUserDefaults *prefs=NSUserDefaults.standardUserDefaults;
+    NSInteger binding=[prefs objectForKey:@"NeuralRecoilKey"]?[prefs integerForKey:@"NeuralRecoilKey"]:1;
+    BOOL dual=_trackingRelative && [prefs boolForKey:@"NeuralRecoilEnabled"] &&
+        binding>0 && binding<=255 && NeuralM2ValidTriggerKey((unsigned)binding);
+    BOOL allowed=[self isM2BridgeConfigured] && ([self pcFollowKeys].count>0 || dual) && _trackingEnabled &&
         _wanted && _state==NeuralRunning && UIApplication.sharedApplication.applicationState==UIApplicationStateActive;
     @synchronized (self) { allowed=allowed && _accepting && !_paused; }
     if (!allowed) { [self stopM2Bridge]; return; }
@@ -849,15 +863,17 @@ static NSArray<NSNumber *> *NeuralValidatedPCKeys(id keys) {
     session.host=_m2Host;
     session.key=_m2Key;
     session.triggerKeys=[self pcFollowKeys];
+    session.recoilKey=dual?(uint8_t)binding:0;
     _m2Session=session;
     __weak MoonlightNeuralCoach *weakSelf=self;
     __weak NeuralM2Session *weakSession=session;
-    session.stateChanged=^(BOOL connected,BOOL pressed,double eventTime) {
+    session.stateChanged=^(BOOL connected,uint8_t buttons,double eventTime) {
         MoonlightNeuralCoach *coach=weakSelf;
         NeuralM2Session *active=weakSession;
         if (!coach || !active || coach->_m2Session!=active) return;
         coach->_m2Connected=connected;
-        NeuralM2Action action=NeuralM2TriggerUpdate(&coach->_m2Trigger,connected,pressed);
+        NeuralM2TriggerUpdate(&coach->_recoilTrigger,connected,(buttons&2)!=0);
+        NeuralM2Action action=NeuralM2TriggerUpdate(&coach->_m2Trigger,connected,(buttons&1)!=0);
         if (!connected || action==NeuralM2End) {
             if (coach->_trackingOwnerM2) [coach trackingReleased];
         } else if (action==NeuralM2Begin && CACurrentMediaTime()-eventTime<=.3) {
@@ -1026,6 +1042,9 @@ static NSArray<NSNumber *> *NeuralValidatedPCKeys(id keys) {
     NeuralOverlayRect target=NeuralTrackingTarget(NeuralMathRect(box),NeuralMathRect(forecast),_trackingRelative);
     if (_trackingRelative)
         target=NeuralFilterTarget(&_cameraFilter,target,frame,!_trackingContinuity.confirmed);
+    // Change only the commanded center. Keep measured and predicted history intact.
+    if (_trackingRelative && _recoilTrigger.held)
+        target=NeuralRecoilTarget(target,NeuralPreferencePercent(@"NeuralRecoilOffset",3));
     CGRect content=CGRectIsEmpty(imageRect)?_detectionOverlay.bounds:imageRect;
     CGPoint point=CGPointMake(content.origin.x+(target.x+target.width/2)*content.size.width,
                              content.origin.y+(1.0-(target.y+target.height/2))*content.size.height);
@@ -1098,8 +1117,12 @@ static NSArray<NSNumber *> *NeuralValidatedPCKeys(id keys) {
     if (_trackingHeld && !_trackingLost) {
         status=[status stringByAppendingString:confirmed?@" • suivi":@" • attente"];
     }
-    if (_trackingEnabled && [self isM2BridgeConfigured] && [self pcFollowKeys].count>0)
-        status=[status stringByAppendingString:_m2Connected?@" • raccourci PC":@" • liaison PC"];
+    if (_trackingEnabled && _m2Session) {
+        NSString *pc=_m2Connected ? @"PC prêt" : @"PC en attente";
+        if (_trackingRelative && _trackingHeld && _recoilTrigger.held && confirmed)
+            pc=@"Recul actif";
+        status=[NSString stringWithFormat:@"%@ • %@",pc,status];
+    }
     CGRect forecast=(_trackingRelative && !hybrid) ? _forecastRect :
         [self visualForecastWithObjects:observations frame:frame imageSize:imageSize imageRect:imageRect roi:roi hybrid:hybrid];
     if (!CGRectIsEmpty(forecast)) status=[status stringByAppendingString:(_trackingRelative ? @" • suivi prédictif" : @" • prévision visuelle")];

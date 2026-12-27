@@ -10,6 +10,7 @@
 // P: committed ephemeral P-256 pairing; S: legacy M2 state; K: selected shortcut.
 // K uses nonce + one virtual-key byte + tag; key is included in M2K1 authentication.
 // L: multiple selected shortcuts, authenticated fixed-size key list; host sends only OR state.
+// R: six follow slots plus one independent modifier. State bits 0/1 = follow/modifier.
 // No text keys or keyboard event streams are supported.
 // State connection: server nonce (16), client nonce (16) + auth tag (32), then signed states
 // (8-byte network-order sequence + 1-byte M2 state + 32-byte HMAC-SHA256).
@@ -81,14 +82,21 @@ static inline void NeuralM2StateMessage(const uint8_t server[16],const uint8_t c
     memcpy(out+20,client,16);
     memcpy(out+36,state,9);
 }
-static inline bool NeuralM2ParseState(const uint8_t packet[9],uint64_t previous,
-                                      uint64_t *sequence,bool *pressed) {
-    if (!packet || !sequence || !pressed || packet[8]>1) return false;
+static inline bool NeuralM2ParseButtons(const uint8_t packet[9],uint64_t previous,
+        bool dual,uint64_t *sequence,uint8_t *buttons) {
+    if (!packet || !sequence || !buttons || packet[8]>(dual?3:1)) return false;
     uint64_t seq=0;
     for (size_t i=0;i<8;i++) seq=(seq<<8)|packet[i];
     if (seq<=previous) return false;
     *sequence=seq;
-    *pressed=packet[8]==1;
+    *buttons=packet[8];
+    return true;
+}
+static inline bool NeuralM2ParseState(const uint8_t packet[9],uint64_t previous,
+                                      uint64_t *sequence,bool *pressed) {
+    uint8_t flags;
+    if (!pressed || !NeuralM2ParseButtons(packet,previous,false,sequence,&flags)) return false;
+    *pressed=flags==1;
     return true;
 }
 static inline bool NeuralM2TagEqual(const uint8_t *a,const uint8_t *b,size_t length) {

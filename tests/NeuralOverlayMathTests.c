@@ -167,5 +167,11 @@ int main(void) {
         assert(near(NeuralFilterTarget(&filter,left,2+2*dt,true).x,left.x));
         assert(near(NeuralFilterTarget(&filter,right,3,false).x,right.x));
     }
+    assert(near(NeuralRecoilTarget(center,3).y,center.y-.03));
+    assert(near(NeuralRecoilTarget(center,-3).y,center.y+.03));
+    assert(near(NeuralRecoilTarget(center,0).y,center.y));
+    assert(near(NeuralRecoilTarget(center,30).y,center.y-.20));
+    assert(near(NeuralRecoilTarget(center,3).x,center.x));
+    assert(near(NeuralRecoilTarget(center,NAN).y,center.y));
     return 0;
 }
