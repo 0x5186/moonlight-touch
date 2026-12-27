@@ -28,7 +28,10 @@ NS_ASSUME_NONNULL_BEGIN
 @property(nonatomic,copy,nullable) BOOL (^recoilHandler)(short verticalCounts);
 - (void)setCursorHandler:(BOOL (^ _Nullable)(CGPoint location, BOOL relative, BOOL firstFrame))handler;
 - (void)setTrackingEnabled:(BOOL)enabled relative:(BOOL)relative;
-// Session-only pairing to an explicitly chosen private IPv4 Windows host.
+// Only a live Sunshine companion can confirm a cached association.
+- (void)resumeSunshineHost:(NSString *)host certificate:(NSData *)certificate
+                 needsPIN:(void (^)(NSString *address))needsPIN;
+- (void)cancelSunshineProbe;
 - (BOOL)beginM2PairingHost:(NSString *)host
                requestPIN:(void (^)(void))requestPIN
                 verifiedPIN:(void (^)(void))verifiedPIN

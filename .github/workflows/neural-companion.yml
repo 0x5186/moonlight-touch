@@ -1,0 +1,18 @@
+name: Windows companion
+on:
+  push:
+    paths:
+      - 'host-tools/NeuralM2Bridge.ps1'
+      - 'tests/NeuralSunshineTests.ps1'
+      - '.github/workflows/neural-companion.yml'
+permissions:
+  contents: read
+jobs:
+  session:
+    runs-on: windows-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - name: Test Windows PowerShell companion lifecycle
+        shell: powershell
+        run: ./tests/NeuralSunshineTests.ps1

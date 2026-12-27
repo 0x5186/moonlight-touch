@@ -3,8 +3,71 @@
 # Up to six explicitly selected non-text shortcuts are polled only in an authenticated session.
 # Optional R mode sends the aggregate follow state and one selected recoil modifier.
 [CmdletBinding()]
-param([string]$BindAddress)
+param(
+    [string]$BindAddress,
+    [ValidateSet('Manual','Setup','Start','Stop','Session')][string]$Action='Manual',
+    [int]$InterfaceIndex=0
+)
 $ErrorActionPreference = 'Stop'
+# Sunshine runs Do and Undo as the same interactive Windows user.
+$eventName='Local\MoonlightNeural.'+[Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+if ($Action -eq 'Setup') {
+    $choices=@(Get-NetIPAddress -AddressFamily IPv4 -AddressState Preferred |
+        Where-Object { $_.IPAddress -match '^(10\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.)' })
+    if (!$choices.Count) { throw 'No private IPv4 interface.' }
+    if ($choices.Count -eq 1) { $InterfaceIndex=$choices[0].InterfaceIndex }
+    elseif (!$InterfaceIndex) {
+        $choices | Format-Table InterfaceIndex,InterfaceAlias,IPAddress -AutoSize
+        $InterfaceIndex=[int](Read-Host 'InterfaceIndex of the network used by Moonlight')
+    }
+    if ($InterfaceIndex -notin $choices.InterfaceIndex) { throw 'Invalid interface.' }
+    $base='powershell.exe -NoProfile -File "'+$PSCommandPath+'" -Action '
+    Write-Host "Sunshine - Command Preparations (non-elevated)"
+    Write-Host ("Do   : "+$base+"Start -InterfaceIndex "+$InterfaceIndex)
+    Write-Host ("Undo : "+$base+"Stop")
+    exit 0
+}
+if ($Action -eq 'Start' -or $Action -eq 'Stop') {
+    try {
+        $old=$null
+        if ([Threading.EventWaitHandle]::TryOpenExisting($eventName,[ref]$old)) {
+            try { [void]$old.Set() } finally { $old.Dispose() }
+        }
+        if ($Action -eq 'Start') {
+            # Never keep Sunshine's preparation command waiting for a PIN.
+            $arguments='-NoProfile -File "'+$PSCommandPath+'" -Action Session -InterfaceIndex '+$InterfaceIndex
+            $child=Start-Process -FilePath "$PSHOME\powershell.exe" -ArgumentList $arguments -WindowStyle Normal -PassThru
+            # Give Undo a handle even if the user ends the session immediately.
+            for ($n=0;$n -lt 40 -and !$child.HasExited;$n++) {
+                Start-Sleep -Milliseconds 100
+                $ready=$null
+                if ([Threading.EventWaitHandle]::TryOpenExisting($eventName,[ref]$ready)) {
+                    $signalled=$ready.WaitOne(0)
+                    $ready.Dispose()
+                    if (!$signalled) { break }
+                }
+            }
+        }
+    } catch { Write-Warning $_.Exception.Message }
+    exit 0
+}
+$sessionStop=$null
+if ($Action -eq 'Session') {
+    $created=$false
+    for ($i=0;$i -lt 30;$i++) {
+        $sessionStop=[Threading.EventWaitHandle]::new($false,[Threading.EventResetMode]::ManualReset,$eventName,[ref]$created)
+        if ($created) { break }
+        $sessionStop.Dispose()
+        Start-Sleep -Milliseconds 100
+    }
+    if (!$created) { throw 'Previous Sunshine companion still active.' }
+    try { $Host.UI.RawUI.WindowTitle='Moonlight Neural - Sunshine session' } catch { Write-Verbose 'No interactive window title' }
+    $lan=@(Get-NetIPAddress -AddressFamily IPv4 -AddressState Preferred |
+        Where-Object { (!$InterfaceIndex -or $_.InterfaceIndex -eq $InterfaceIndex) -and
+                       $_.IPAddress -match '^(10\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.)' })
+    if ($lan.Count -ne 1) { throw 'Select one private IPv4 interface with -Action Setup.' }
+    $BindAddress=$lan[0].IPAddress
+}
 if (-not $BindAddress) {
     Get-NetIPAddress -AddressFamily IPv4 -AddressState Preferred |
         Where-Object { $_.IPAddress -match '^(10\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.)' } |
@@ -127,6 +190,20 @@ public static class NeuralM2Host {
         public byte[] Key;
         public string Pin;
     }
+    // Undo must also work while a pairing read or a console prompt is pending.
+    public static void WatchSession(System.Threading.EventWaitHandle stop) {
+        var thread=new System.Threading.Thread(new System.Threading.ThreadStart(delegate {
+            stop.WaitOne();
+            Environment.Exit(0);
+        }));
+        thread.IsBackground=true;
+        thread.Start();
+    }
+    public static void ResumeProbe(NetworkStream stream,byte[] key) {
+        byte[] nonce=ReadExact(stream,32);
+        byte[] proof=key==null ? new byte[32] : Tag(key,Join(ASCII("M2RESUME1"),nonce));
+        Write(stream,Join(ASCII("M2A1"),proof));
+    }
     public static int ReadMode(NetworkStream stream) { return ReadExact(stream,1)[0]; }
     // Both endpoints commit before learning the other's public point.
     // The four-digit comparison code authenticates the ephemeral key agreement
@@ -220,13 +297,15 @@ public static class NeuralM2Host {
 }
 '@
 
+if ($sessionStop) { [NeuralM2Host]::WatchSession($sessionStop) }
 $key=$null
 $listener=[Net.Sockets.TcpListener]::new($address,48090)
 try {
     $listener.Start(1)
     Write-Host "Moonlight Neural PC shortcuts 3D recoil - private LAN only"
     Write-Host "PC IPv4 : $BindAddress"
-    Write-Host "Enter this IP on your iPhone to request pairing; a four-digit PIN will appear here."
+    if ($sessionStop) { Write-Host "Waiting for Moonlight. The PIN will appear here." }
+    else { Write-Host "Enter this IP on your iPhone to request pairing; a four-digit PIN will appear here." }
     Write-Host "Keep this window open; Ctrl+C stops the companion."
     Write-Host "Up to six selected mouse/function/modifier keys are polled during follow. Optional recoil uses one additional selected shortcut. No text keys."
     Write-Host "Normal Windows input is unchanged."
@@ -240,6 +319,10 @@ try {
             $stream=$client.GetStream()
             $stream.WriteTimeout=300
             $mode=[NeuralM2Host]::ReadMode($stream)
+            if ($mode -eq 73 -and $sessionStop) {
+                [NeuralM2Host]::ResumeProbe($stream,$key)
+                continue
+            }
             if ($mode -eq 80) {
                 $pair=[NeuralM2Host]::BeginPair($stream)
                 Write-Host ""

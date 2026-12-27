@@ -9,6 +9,7 @@
 #import <CommonCrypto/CommonDigest.h>
 #import <Security/Security.h>
 #include <arpa/inet.h>
+#include <netdb.h>
 #include <sys/socket.h>
 #include <netinet/tcp.h>
 #include <poll.h>
@@ -363,8 +364,9 @@ static BOOL NeuralM2WaitFD(int fd,short events,double deadline,NeuralM2Session *
         int r=poll(&descriptor,1,(int)MIN(100.0,ceil(remaining*1000)));
         if (r<0 && errno==EINTR) continue;
         if (r<=0) { if (r==0) continue; return NO; }
-        if (descriptor.revents&(POLLERR|POLLHUP|POLLNVAL)) return NO;
+        // A short probe response may be readable together with FIN.
         if (descriptor.revents&events) return YES;
+        if (descriptor.revents&(POLLERR|POLLHUP|POLLNVAL)) return NO;
     }
     return NO;
 }
@@ -407,6 +409,49 @@ static int NeuralM2Connect(NeuralM2Session *session) {
         }
     }
     return fd;
+}
+
+// Keychain entries are scoped to the paired GameStream server certificate.
+// The PC keeps only a process-local key, never a long-lived credential.
+static NSDictionary *NeuralSessionQuery(NSData *cert) {
+    uint8_t digest[CC_SHA256_DIGEST_LENGTH];
+    CC_SHA256(cert.bytes,(CC_LONG)cert.length,digest);
+    NSString *account=[[NSData dataWithBytes:digest length:sizeof(digest)] base64EncodedStringWithOptions:0];
+    return @{(__bridge id)kSecClass:(__bridge id)kSecClassGenericPassword,
+             (__bridge id)kSecAttrService:@"MoonlightNeural.SunshineSession.v1",
+             (__bridge id)kSecAttrAccount:account};
+}
+static NSData *NeuralLoadSession(NSDictionary *query) {
+    NSMutableDictionary *lookup=[query mutableCopy];
+    lookup[(__bridge id)kSecReturnData]=@YES;
+    CFTypeRef data=NULL;
+    if (SecItemCopyMatching((__bridge CFDictionaryRef)lookup,&data)!=errSecSuccess) return nil;
+    return CFBridgingRelease(data);
+}
+static void NeuralSaveSession(NSDictionary *query,NSData *key) {
+    if (!query) return;
+    SecItemDelete((__bridge CFDictionaryRef)query);
+    if (!key) return;
+    NSMutableDictionary *entry=[query mutableCopy];
+    entry[(__bridge id)kSecAttrAccessible]=(__bridge id)kSecAttrAccessibleWhenUnlockedThisDeviceOnly;
+    entry[(__bridge id)kSecValueData]=key;
+    SecItemAdd((__bridge CFDictionaryRef)entry,NULL);
+}
+static NSString *NeuralLANAddress(NSString *host) {
+    struct addrinfo hints={0}, *addresses=NULL;
+    hints.ai_family=AF_INET;
+    hints.ai_socktype=SOCK_STREAM;
+    if (!host.length || getaddrinfo(host.UTF8String,NULL,&hints,&addresses)!=0) return nil;
+    NSString *result=nil;
+    for (struct addrinfo *info=addresses;info;info=info->ai_next) {
+        struct in_addr ip=((struct sockaddr_in *)info->ai_addr)->sin_addr;
+        char buf[INET_ADDRSTRLEN];
+        if (NeuralM2PrivateIPv4(ntohl(ip.s_addr)) && inet_ntop(AF_INET,&ip,buf,sizeof(buf))) {
+            result=[NSString stringWithUTF8String:buf]; break;
+        }
+    }
+    freeaddrinfo(addresses);
+    return result;
 }
 
 static NSData *NeuralM2PairKey(const uint8_t server[81],const uint8_t client[81],SecKeyRef local) {
@@ -640,7 +685,9 @@ static NSArray<NSNumber *> *NeuralValidatedPCKeys(id keys) {
     // Main-thread bridge configuration and exclusive hold ownership.
     NSString *_m2Host;
     NSData *_m2Key;
-    NeuralM2Session *_m2Session, *_m2PairSession;
+    NeuralM2Session *_m2Session, *_m2PairSession, *_sunshineProbe;
+    NSDictionary *_sunshineQuery;
+    NSString *_sunshineAddress;
     BOOL _m2Connected, _trackingOwnerM2;
     NeuralM2Trigger _m2Trigger, _recoilTrigger;
     NSTimer *_recoilTimer;
@@ -754,6 +801,57 @@ static NSArray<NSNumber *> *NeuralValidatedPCKeys(id keys) {
     _trackingButton.accessibilityHint=_trackingRelative?@"Maintenir pour suivre un objet dans la démo 3D plein écran":@"Maintenir pour suivre un objet du bureau distant";
     [self updateDetectionOverlayTimer];
 }
+- (void)cancelSunshineProbe {
+    _sunshineProbe.cancelled=YES;
+    _sunshineProbe=nil;
+}
+
+- (void)resumeSunshineHost:(NSString *)host certificate:(NSData *)certificate
+                 needsPIN:(void (^)(NSString *address))needsPIN {
+    if (!host.length || !certificate.length || _m2PairSession || _sunshineProbe || _m2Key) return;
+    NeuralM2Session *probe=[NeuralM2Session new];
+    _sunshineProbe=probe;
+    _sunshineQuery=NeuralSessionQuery(certificate);
+    NSDictionary *query=_sunshineQuery;
+    __weak MoonlightNeuralCoach *weakSelf=self;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY,0), ^{
+        probe.host=NeuralLANAddress(host);
+        NSData *saved=NeuralLoadSession(query);
+        BOOL found=NO, resumed=NO;
+        for (int i=0;probe.host && !probe.cancelled && i<10;i++) {
+            int fd=NeuralM2Connect(probe);
+            if (fd<0) { [NSThread sleepForTimeInterval:.55]; continue; }
+            uint8_t request[33]={'I'}, reply[36];
+            arc4random_buf(request+1,32);
+            found=NeuralM2Transfer(fd,request,sizeof(request),YES,.5,probe) &&
+                  NeuralM2Transfer(fd,reply,sizeof(reply),NO,2,probe) && !memcmp(reply,"M2A1",4);
+            close(fd);
+            if (found && saved.length==NeuralM2PairKeySize) {
+                uint8_t message[41], expected[32];
+                memcpy(message,"M2RESUME1",9);
+                memcpy(message+9,request+1,32);
+                CCHmac(kCCHmacAlgSHA256,saved.bytes,saved.length,message,sizeof(message),expected);
+                resumed=NeuralM2TagEqual(expected,reply+4,sizeof(expected));
+            }
+            break;
+        }
+        dispatch_async(dispatch_get_main_queue(), ^{
+            MoonlightNeuralCoach *coach=weakSelf;
+            if (!coach || coach->_sunshineProbe!=probe || probe.cancelled) return;
+            coach->_sunshineProbe=nil;
+            if (!found || coach->_paused || coach->_m2PairSession || coach->_m2Key) return;
+            coach->_sunshineAddress=probe.host;
+            if (resumed) {
+                coach->_m2Host=probe.host;
+                coach->_m2Key=saved;
+                [coach updateM2Bridge];
+            } else {
+                needsPIN(probe.host);
+            }
+        });
+    });
+}
+
 - (BOOL)beginM2PairingHost:(NSString *)host
                requestPIN:(void (^)(void))requestPIN
               verifiedPIN:(void (^)(void))verifiedPIN
@@ -780,6 +878,8 @@ static NSArray<NSNumber *> *NeuralValidatedPCKeys(id keys) {
         if (success) {
             coach->_m2Host=[active.host copy];
             coach->_m2Key=key;
+            if ([active.host isEqualToString:coach->_sunshineAddress])
+                NeuralSaveSession(coach->_sunshineQuery,key);
             [coach updateM2Bridge];
         }
         if (completion) completion(success,success?@"Compagnon PC associé pour cette session.":@"Association interrompue, PIN incorrect ou validation PC expirée. Réessaie.");
@@ -797,8 +897,10 @@ static NSArray<NSNumber *> *NeuralValidatedPCKeys(id keys) {
 }
 - (void)clearM2Bridge {
     NSAssert(NSThread.isMainThread,@"Pairing must be cleared on main thread");
+    [self cancelSunshineProbe];
     [self cancelM2Pairing];
     [self stopM2Bridge];
+    NeuralSaveSession(_sunshineQuery,nil);
     _m2Host=nil;
     _m2Key=nil;
 }
@@ -1334,8 +1436,11 @@ static NSArray<NSNumber *> *NeuralValidatedPCKeys(id keys) {
 
 - (void)setPaused:(BOOL)paused {
     NSAssert(NSThread.isMainThread, @"Neural lifecycle must run on main thread");
-    [self cancelM2Pairing];
-    if (paused) [self trackingReleased];
+    if (paused) {
+        [self cancelSunshineProbe];
+        [self cancelM2Pairing];
+        [self trackingReleased];
+    }
     @synchronized (self) {
         if (_paused != paused) {
             _paused = paused;
@@ -1564,6 +1669,7 @@ static NSArray<NSNumber *> *NeuralValidatedPCKeys(id keys) {
 
 - (void)stop {
     NSAssert(NSThread.isMainThread, @"Neural lifecycle must run on main thread");
+    [self cancelSunshineProbe];
     [self cancelM2Pairing];
     [self stopM2Bridge];
     @synchronized(self) { _paused=YES; }
@@ -1977,6 +2083,7 @@ static NSArray<NSNumber *> *NeuralValidatedPCKeys(id keys) {
 
 - (void)dealloc {
     if (_latestBuffer) CVPixelBufferRelease(_latestBuffer);
+    _sunshineProbe.cancelled=YES;
     _m2PairSession.cancelled=YES;
     _m2Session.cancelled=YES;
 }

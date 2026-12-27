@@ -14,6 +14,7 @@
 #import "DataManager.h"
 #if !TARGET_OS_TV
 #import "MoonlightNeuralCoach.h"
+#import "Utils.h"
 #import "NeuralOverlayMath.h"
 #endif
 
@@ -436,10 +437,10 @@ static BOOL NeuralIsDetectionAction(NSString *action) {
                 [self item:@"NeuralRecoilEnabled" title:@"Activer le recul" detail:@"Maintiens la touche de recul pour déplacer la souris, même sans suivi ni détection. Relâche pour arrêter." kind:@"switch"],
                 [self slider:@"NeuralRecoilRate" title:@"Correction verticale" detail:@"Positif vers le bas, négatif vers le haut. Zéro coupe le mouvement." min:-600 max:600 step:10 fallback:120 unit:@" unités/s"]]],
             [self group:@"Détection clavier et souris · PC" rows:@[
-                [self item:@"neuralM2Pair" title:@"Associer le PC" detail:[self.neuralCoach isM2BridgeConfigured]?[NSString stringWithFormat:@"Hôte %@ configuré pour cette session. Le compagnon se connecte pour le suivi ou le recul.",[self.neuralCoach m2BridgeHost]]:@"Lance le compagnon Windows, saisis son IP puis le PIN à quatre chiffres et valide sur le PC. La touche Windows reste normale." kind:@"link"],
+                [self item:@"neuralM2Pair" title:@"Associer le PC" detail:[self.neuralCoach isM2BridgeConfigured]?[NSString stringWithFormat:@"Hôte %@ configuré pour cette session. Association active pour cette session Sunshine.",[self.neuralCoach m2BridgeHost]]:@"Association manuelle de secours. Avec Sunshine configuré, le PIN apparaît au lancement du flux." kind:@"link"],
                 [self item:@"neuralPCKey" title:@"Touches Suivre" detail:[NSString stringWithFormat:@"%@ · jusqu’à %lu touches, une seule suffit. La même touche peut aussi activer le recul.",[self.neuralCoach pcFollowKeyLabel],(unsigned long)[MoonlightNeuralCoach pcFollowKeyLimit]] kind:@"link"],
                 [self item:@"recoilKey" title:@"Touche de recul" detail:[MoonlightNeuralCoach pcFollowLabelForKey:([d objectForKey:@"NeuralRecoilKey"]?[d integerForKey:@"NeuralRecoilKey"]:1)] kind:@"link"],
-                [self item:@"neuralM2Clear" title:@"Déconnecter le PC" detail:@"Désactive la liaison et oublie la clé de cette session." kind:@"link"]]],
+                [self item:@"neuralM2Clear" title:@"Oublier le PC" detail:@"Désactive la liaison et oublie la clé de cette session." kind:@"link"]]],
             [self group:@"Session" rows:@[
                 [self item:@"neuralStop" title:@"Arrêter le suivi" detail:@"Arrête la détection et la capture. Le recul reste disponible." kind:@"danger"]]],
             [self group:@"Diagnostic" rows:@[[self item:@"neuralReport" title:@"Mesures de la session" detail:[self.neuralCoach report] kind:@"info"]]],
@@ -940,6 +941,8 @@ static BOOL NeuralIsDetectionAction(NSString *action) {
     UINavigationController *_touchSettingsNavigation;
     BOOL _touchStreamEnded;
     BOOL _neuralStreamReady;
+    BOOL _sunshinePromptShown;
+    __weak UIAlertController *_sunshineAlert;
     MoonlightNeuralCoach *_neuralCoach;
 #endif
 }
@@ -950,11 +953,92 @@ static BOOL NeuralIsDetectionAction(NSString *action) {
     
 #if !TARGET_OS_TV
     [[self revealViewController] setPrimaryViewController:self];
-    if (!_touchSettingsNavigation && !_touchStreamEnded && UIApplication.sharedApplication.applicationState==UIApplicationStateActive) [_neuralCoach setPaused:NO];
+    if (!_touchSettingsNavigation && !_touchStreamEnded && UIApplication.sharedApplication.applicationState==UIApplicationStateActive) {
+        [_neuralCoach setPaused:NO];
+        [self connectSunshineCompanion];
+    }
 #endif
 }
 
 #if !TARGET_OS_TV
+- (void)connectSunshineCompanion {
+    if (!_neuralStreamReady || _touchStreamEnded || _touchSettingsNavigation ||
+        _sunshinePromptShown || self.presentedViewController || !self.view.window ||
+        UIApplication.sharedApplication.applicationState!=UIApplicationStateActive ||
+        [_neuralCoach isM2BridgeConfigured]) return;
+    NSString *host=[Utils addressPortStringToAddress:self.streamConfig.host] ?: self.streamConfig.host;
+    __weak StreamFrameViewController *weakSelf=self;
+    [_neuralCoach resumeSunshineHost:host certificate:self.streamConfig.serverCert needsPIN:^(NSString *ip) {
+        StreamFrameViewController *owner=weakSelf;
+        if (!owner || !owner->_neuralStreamReady || owner->_touchStreamEnded || !owner.view.window ||
+            owner.presentedViewController || owner->_touchSettingsNavigation) return;
+        [owner->_neuralCoach beginM2PairingHost:ip requestPIN:^{
+            StreamFrameViewController *screen=weakSelf;
+            if (!screen) return;
+            if (!screen.view.window || screen.presentedViewController || screen->_touchStreamEnded) {
+                [screen->_neuralCoach cancelM2Pairing];
+                return;
+            }
+            screen->_sunshinePromptShown=YES;
+            UIAlertController *pin=[UIAlertController alertControllerWithTitle:@"Compagnon Sunshine"
+                message:@"Saisis le PIN à quatre chiffres affiché dans la fenêtre Moonlight Neural du PC."
+                preferredStyle:UIAlertControllerStyleAlert];
+            [pin addTextFieldWithConfigurationHandler:^(UITextField *field) {
+                field.placeholder=@"0000";
+                field.keyboardType=UIKeyboardTypeNumberPad;
+            }];
+            [pin addAction:[UIAlertAction actionWithTitle:@"Ignorer" style:UIAlertActionStyleCancel handler:^(UIAlertAction *action) {
+                StreamFrameViewController *c=weakSelf;
+                if (c) [c->_neuralCoach cancelM2Pairing];
+            }]];
+            __weak UIAlertController *weakPIN=pin;
+            [pin addAction:[UIAlertAction actionWithTitle:@"Valider" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+                StreamFrameViewController *c=weakSelf;
+                if (c) [c->_neuralCoach submitM2PairingPIN:weakPIN.textFields.firstObject.text ?: @""];
+            }]];
+            screen->_sunshineAlert=pin;
+            [screen presentViewController:pin animated:YES completion:nil];
+        } verifiedPIN:^{
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW,400*NSEC_PER_MSEC),dispatch_get_main_queue(), ^{
+                StreamFrameViewController *c=weakSelf;
+                if (!c || !c.view.window || c.presentedViewController || c->_touchStreamEnded ||
+                    [c->_neuralCoach isM2BridgeConfigured] || !c->_sunshinePromptShown) return;
+                UIAlertController *confirm=[UIAlertController alertControllerWithTitle:@"PIN correct"
+                    message:@"Sur ton PC, appuie sur Y dans la fenêtre du compagnon pour confirmer cette session."
+                    preferredStyle:UIAlertControllerStyleAlert];
+                [confirm addAction:[UIAlertAction actionWithTitle:@"Annuler" style:UIAlertActionStyleCancel handler:^(UIAlertAction *action) {
+                    StreamFrameViewController *screen=weakSelf;
+                    if (screen) [screen->_neuralCoach cancelM2Pairing];
+                }]];
+                c->_sunshineAlert=confirm;
+                [c presentViewController:confirm animated:YES completion:nil];
+            });
+        } completion:^(BOOL success,NSString *message) {
+            StreamFrameViewController *c=weakSelf;
+            if (!c) return;
+            c->_sunshinePromptShown=YES;
+            if (c->_sunshineAlert && c.presentedViewController==c->_sunshineAlert)
+                [c dismissViewControllerAnimated:YES completion:nil];
+            if (success) return;
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW,500*NSEC_PER_MSEC),dispatch_get_main_queue(), ^{
+                StreamFrameViewController *screen=weakSelf;
+                if (!screen || !screen.view.window || screen.presentedViewController || screen->_touchStreamEnded) return;
+                UIAlertController *alert=[UIAlertController alertControllerWithTitle:@"Association interrompue"
+                    message:message preferredStyle:UIAlertControllerStyleAlert];
+                [alert addAction:[UIAlertAction actionWithTitle:@"Continuer sans compagnon" style:UIAlertActionStyleCancel handler:nil]];
+                [alert addAction:[UIAlertAction actionWithTitle:@"Réessayer" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+                    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,400*NSEC_PER_MSEC),dispatch_get_main_queue(), ^{
+                        StreamFrameViewController *next=weakSelf;
+                        if (next) { next->_sunshinePromptShown=NO; [next connectSunshineCompanion]; }
+                    });
+                }]];
+                screen->_sunshineAlert=alert;
+                [screen presentViewController:alert animated:YES completion:nil];
+            });
+        }];
+    }];
+}
+
 - (void)viewWillDisappear:(BOOL)animated {
     [super viewWillDisappear:animated];
     [_neuralCoach setPaused:YES];
@@ -1296,6 +1380,10 @@ static BOOL NeuralIsDetectionAction(NSString *action) {
 // This will fire if the user opens control center or gets a low battery message
 - (void)applicationWillResignActive:(NSNotification *)notification {
 #if !TARGET_OS_TV
+    if (_sunshineAlert && self.presentedViewController==_sunshineAlert) {
+        _sunshinePromptShown=NO;
+        [self dismissViewControllerAnimated:NO completion:nil];
+    }
     [_neuralCoach setPaused:YES];
 #endif
     [_controllerSupport setTouchPatternAvailable:NO];
@@ -1330,7 +1418,10 @@ static BOOL NeuralIsDetectionAction(NSString *action) {
 #endif
         ) {
         #if !TARGET_OS_TV
-        if (!self.presentedViewController) [_neuralCoach setPaused:NO];
+        if (!self.presentedViewController) {
+            [_neuralCoach setPaused:NO];
+            [self connectSunshineCompanion];
+        }
         #endif
         [_controllerSupport setTouchPatternAvailable:![_streamView isMNKMode] &&
             [_streamView getCurrentOscState]==OnScreenControlsLevelFull];
@@ -1462,6 +1553,7 @@ static BOOL NeuralIsDetectionAction(NSString *action) {
         #if !TARGET_OS_TV
         self->_touchStreamEnded=NO;
         self->_neuralStreamReady=YES;
+        [self connectSunshineCompanion];
         #endif
         // Leave the spinner spinning until it's obscured by
         // the first frame of video.
