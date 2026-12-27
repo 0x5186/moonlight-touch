@@ -9,8 +9,12 @@ static void testDrive(void) {
     a.x-=.01;
     NeuralDrive s={0};
     NeuralRelativeDelta d;
+    NeuralOverlayRect start=a;
+    start.x-=.01;
+    NeuralDriveSample(&s,start,start,.98,.99,150,16,2,.5,1000,.035,true);
     NeuralDriveSample(&s,a,a,1,1.01,150,16,2,.5,1000,.035,true);
     assert(!s.vx && !s.vy);
+    assert(NeuralDriveTick(&s,1.015,&d));
     NeuralDriveSample(&s,middle,middle,1.02,1.03,150,16,2,.5,1000,.035,true);
     assert(near(s.rateX,288) && near(s.rateY,0));
     assert(near(NeuralDriveRate(0,.5,.05,960,2),96));
@@ -18,26 +22,42 @@ static void testDrive(void) {
     assert(NeuralDriveTick(&s,1.04,&d) && d.x>0 && !d.y);
     assert(NeuralDriveTick(&s,1.05,&d) && d.x>0);
     NeuralDriveSample(&s,a,a,1.04,1.05,150,16,2,.5,1000,.035,true);
-    assert(s.rateX<0 && !s.carryX);
+    assert(!s.vx && !s.carryX);
+    NeuralDriveSample(&s,start,middle,1.055,1.055,150,16,2,.5,1000,.035,true);
+    assert(s.rateX<0);
     assert(NeuralDriveTick(&s,1.06,&d) && d.x<0);
-    NeuralDriveSample(&s,a,middle,1.06,1.07,150,16,2,.5,1000,.035,true);
+    NeuralDriveSample(&s,start,middle,1.07,1.07,150,16,2,.5,1000,.035,true);
     assert(!s.rateX && !s.rateY);
     NeuralOverlayRect up=middle;
     up.y+=.02;
     NeuralDriveSample(&s,up,up,1.08,1.09,150,16,2,.5,1000,.035,true);
-    assert(s.rateY<0);
+    assert(!s.vy);
+    up.y+=.02;
+    NeuralDriveSample(&s,up,up,1.10,1.11,150,16,2,.5,1000,.035,true);
+    assert(s.vy<0 && s.rateY<0);
     assert(!NeuralDriveTick(&s,1.2,&d) && !d.x && !d.y);
     s=(NeuralDrive){0};
     NeuralDriveSample(&s,middle,middle,2,2.01,150,16,2,.5,1000,.035,true);
     NeuralRecordMove(&s,2.012,(NeuralRelativeDelta){5,0});
+    NeuralRecordMove(&s,2.039,(NeuralRelativeDelta){5,0});
     NeuralDriveSample(&s,middle,middle,2.03,2.04,150,16,2,.5,1000,.035,true);
     assert(!s.rateX);
     NeuralDriveSample(&s,middle,middle,2.05,2.06,150,16,2,.5,1000,.035,true);
-    assert(s.rateX>0);
-    assert(near(s.rateX,115.2));
-    NeuralDriveSample(&s,middle,middle,2.07,2.08,150,16,2,.5,1000,.035,true);
+    assert(!s.rateX);
+    NeuralDriveSample(&s,middle,middle,2.075,2.085,150,16,2,.5,1000,.035,true);
+    assert(near(s.rateX,92.16));
+    NeuralDriveSample(&s,middle,middle,2.10,2.11,150,16,2,.5,1000,.035,true);
     assert(!s.rateX);
     for (int fps=30;fps<=60;fps+=30) {
+        s=(NeuralDrive){0};
+        for (int i=0;i<60;i++) {
+            double frame=3+i/(double)fps;
+            NeuralOverlayRect jitter=middle;
+            jitter.x+=(i%2 ? 1 : -1)*.006;
+            jitter.y-=(i%2 ? 1 : -1)*.004;
+            NeuralDriveSample(&s,jitter,jitter,frame,frame,150,16,2,.5,0,0,true);
+            assert(!s.rateX && !s.rateY);
+        }
         s=(NeuralDrive){0};
         int total=0;
         for (int n=0;n<120;n++) {

@@ -339,6 +339,7 @@ static inline NeuralRelativeDelta NeuralRelativeMotionStep(NeuralRelativeMotion 
 typedef struct { double time; int x,y; } NeuralSentMove;
 typedef struct {
     double frame, tick, updated, x, y, vx, vy, rateX, rateY, carryX, carryY;
+    double previousVX, previousVY;
     bool reliable;
     NeuralSentMove sent[48];
     unsigned next;
@@ -348,12 +349,23 @@ static inline void NeuralRecordMove(NeuralDrive *s,double now,NeuralRelativeDelt
     if (d.x || d.y) s->sent[s->next++ % 48]=(NeuralSentMove){now,d.x,d.y};
 }
 
-static inline double NeuralDriveVelocity(double change,double camera,double old,double dt,double smoothing) {
-    double speed=(change+camera)/dt;
-    // Do not amplify sub-pixel jitter or coast through a stop/reversal.
-    if (fabs(speed)<.018) return 0;
-    double retain=old*speed<=0 ? 0 : pow(NeuralClamp(smoothing,0,.9),dt*60);
-    return NeuralClamp(old*retain+speed*(1-retain),-3,3);
+// Require two consistent intervals per axis. The slower interval limits
+// the effect of one noisy box. Drop the lead immediately on reversal.
+static inline double NeuralDriveVelocity(double change, double *previous, double old,
+        double dt, double smoothing, double extent) {
+    double speed=change/dt;
+    double prior=*previous;
+    *previous=speed;
+    if (speed*prior<=0) return 0;
+
+    double magnitude=fmin(fabs(speed),fabs(prior));
+    // Larger boxes have more center jitter. Fade in above the noise floor.
+    double floorSpeed=.035+.12*NeuralClamp(extent,0,1);
+    double confidence=NeuralClamp((magnitude-floorSpeed)/floorSpeed,0,1);
+    if (!confidence) return 0;
+    double estimate=copysign(fmin(magnitude,3)*confidence,speed);
+    double retain=old*estimate<=0 ? 0 : pow(NeuralClamp(smoothing,0,.9),dt*60);
+    return old*retain+estimate*(1-retain);
 }
 
 static inline double NeuralDriveRate(double error,double velocity,double seconds,double limit,double gain) {
@@ -390,8 +402,8 @@ static inline void NeuralDriveSample(NeuralDrive *s,NeuralOverlayRect raw,Neural
         // Under-compensate to avoid self-sustaining motion at high gain.
         double scale=cap*60*2*gain*ms*.001;
         double weight=NeuralClamp(.60*calibration/fmax(1,scale),0,.8);
-        s->vx=NeuralDriveVelocity(x-s->x,cx*weight,s->vx,dt,smoothing);
-        s->vy=NeuralDriveVelocity(y-s->y,cy*weight,s->vy,dt,smoothing);
+        s->vx=NeuralDriveVelocity(x-s->x+cx*weight,&s->previousVX,s->vx,dt,smoothing,raw.width);
+        s->vy=NeuralDriveVelocity(y-s->y+cy*weight,&s->previousVY,s->vy,dt,smoothing,raw.height);
     }
     s->reliable=reliable;
     s->frame=frame; s->x=x; s->y=y; s->updated=now;
