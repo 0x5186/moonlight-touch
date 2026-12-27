@@ -6,11 +6,13 @@
 param(
     [string]$BindAddress,
     [ValidateSet('Manual','Setup','Start','Stop','Session')][string]$Action='Manual',
-    [int]$InterfaceIndex=0
+    [int]$InterfaceIndex=0,
+    [string]$SessionId
 )
 $ErrorActionPreference = 'Stop'
 # Sunshine runs Do and Undo as the same interactive Windows user.
-$eventName='Local\MoonlightNeural.'+[Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+$sessionDir=Join-Path $env:LOCALAPPDATA 'MoonlightNeural'
+$marker=Join-Path $sessionDir 'sunshine.active'
 if ($Action -eq 'Setup') {
     $choices=@(Get-NetIPAddress -AddressFamily IPv4 -AddressState Preferred |
         Where-Object { $_.IPAddress -match '^(10\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.)' })
@@ -29,38 +31,32 @@ if ($Action -eq 'Setup') {
 }
 if ($Action -eq 'Start' -or $Action -eq 'Stop') {
     try {
-        $old=$null
-        if ([Threading.EventWaitHandle]::TryOpenExisting($eventName,[ref]$old)) {
-            try { [void]$old.Set() } finally { $old.Dispose() }
-        }
-        if ($Action -eq 'Start') {
-            # Never keep Sunshine's preparation command waiting for a PIN.
-            $arguments='-NoProfile -File "'+$PSCommandPath+'" -Action Session -InterfaceIndex '+$InterfaceIndex
-            $child=Start-Process -FilePath "$PSHOME\powershell.exe" -ArgumentList $arguments -WindowStyle Normal -PassThru
-            # Give Undo a handle even if the user ends the session immediately.
-            for ($n=0;$n -lt 40 -and !$child.HasExited;$n++) {
-                Start-Sleep -Milliseconds 100
-                $ready=$null
-                if ([Threading.EventWaitHandle]::TryOpenExisting($eventName,[ref]$ready)) {
-                    $signalled=$ready.WaitOne(0)
-                    $ready.Dispose()
-                    if (!$signalled) { break }
+        # A per-user marker contains only a random run id, never a pairing key.
+        # Removing it signals the companion even across Windows logon sessions.
+        if ([IO.File]::Exists($marker)) {
+            $previous=[IO.File]::ReadAllText($marker)
+            [IO.File]::Delete($marker)
+            if ($previous -match '^[a-f0-9]{32}$') {
+                $ack=Join-Path $sessionDir ($previous+'.running')
+                for ($i=0;$i -lt 40 -and [IO.File]::Exists($ack);$i++) {
+                    Start-Sleep -Milliseconds 100
                 }
             }
+        }
+        if ($Action -eq 'Start') {
+            [void][IO.Directory]::CreateDirectory($sessionDir)
+            $SessionId=[Guid]::NewGuid().ToString('N')
+            [IO.File]::WriteAllText($marker,$SessionId)
+            $arguments='-NoProfile -File "'+$PSCommandPath+'" -Action Session -InterfaceIndex '+$InterfaceIndex+' -SessionId '+$SessionId
+            Start-Process -FilePath "$PSHOME\powershell.exe" -ArgumentList $arguments -WindowStyle Normal
         }
     } catch { Write-Warning $_.Exception.Message }
     exit 0
 }
-$sessionStop=$null
-if ($Action -eq 'Session') {
-    $created=$false
-    for ($i=0;$i -lt 30;$i++) {
-        $sessionStop=[Threading.EventWaitHandle]::new($false,[Threading.EventResetMode]::ManualReset,$eventName,[ref]$created)
-        if ($created) { break }
-        $sessionStop.Dispose()
-        Start-Sleep -Milliseconds 100
-    }
-    if (!$created) { throw 'Previous Sunshine companion still active.' }
+$sessionStop=$Action -eq 'Session'
+if ($sessionStop) {
+    if ($SessionId -notmatch '^[a-f0-9]{32}$' -or [IO.File]::ReadAllText($marker) -ne $SessionId) { exit 0 }
+    $ack=Join-Path $sessionDir ($SessionId+'.running')
     try { $Host.UI.RawUI.WindowTitle='Moonlight Neural - Sunshine session' } catch { Write-Verbose 'No interactive window title' }
     $lan=@(Get-NetIPAddress -AddressFamily IPv4 -AddressState Preferred |
         Where-Object { (!$InterfaceIndex -or $_.InterfaceIndex -eq $InterfaceIndex) -and
@@ -191,10 +187,16 @@ public static class NeuralM2Host {
         public string Pin;
     }
     // Undo must also work while a pairing read or a console prompt is pending.
-    public static void WatchSession(System.Threading.EventWaitHandle stop) {
+    public static void WatchSession(string marker,string id,string ack,TcpListener listener) {
+        File.WriteAllText(ack,id);
         var thread=new System.Threading.Thread(new System.Threading.ThreadStart(delegate {
-            stop.WaitOne();
-            Environment.Exit(0);
+            try {
+                while (File.Exists(marker) && File.ReadAllText(marker)==id)
+                    System.Threading.Thread.Sleep(100);
+            } catch (IOException) { }
+              catch (UnauthorizedAccessException) { }
+            try { listener.Stop(); File.Delete(ack); }
+            finally { Environment.Exit(0); }
         }));
         thread.IsBackground=true;
         thread.Start();
@@ -297,11 +299,12 @@ public static class NeuralM2Host {
 }
 '@
 
-if ($sessionStop) { [NeuralM2Host]::WatchSession($sessionStop) }
 $key=$null
 $listener=[Net.Sockets.TcpListener]::new($address,48090)
 try {
+    if ($sessionStop -and (![IO.File]::Exists($marker) -or [IO.File]::ReadAllText($marker) -ne $SessionId)) { exit 0 }
     $listener.Start(1)
+    if ($sessionStop) { [NeuralM2Host]::WatchSession($marker,$SessionId,$ack,$listener) }
     Write-Host "Moonlight Neural PC shortcuts 3D recoil - private LAN only"
     Write-Host "PC IPv4 : $BindAddress"
     if ($sessionStop) { Write-Host "Waiting for Moonlight. The PIN will appear here." }
@@ -390,5 +393,6 @@ try {
     }
 } finally {
     $listener.Stop()
+    if ($sessionStop) { [IO.File]::Delete($ack) }
     if ($null -ne $key) { [Array]::Clear($key,0,$key.Length) }
 }
