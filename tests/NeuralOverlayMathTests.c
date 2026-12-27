@@ -3,7 +3,59 @@
 
 static int near(double a, double b) { return fabs(a - b) < 0.000001; }
 
+static void testDrive(void) {
+    NeuralOverlayRect middle={.45,.45,.10,.10};
+    NeuralOverlayRect a=middle;
+    a.x-=.01;
+    NeuralDrive s={0};
+    NeuralRelativeDelta d;
+    NeuralDriveSample(&s,a,a,1,1.01,150,16,2,.5,1000,.035,true);
+    assert(!s.vx && !s.vy);
+    NeuralDriveSample(&s,middle,middle,1.02,1.03,150,16,2,.5,1000,.035,true);
+    assert(near(s.rateX,288) && near(s.rateY,0));
+    assert(near(NeuralDriveRate(0,.5,.05,960,2),96));
+    assert(near(NeuralDriveRate(0,.5,0,960,2),0));
+    assert(NeuralDriveTick(&s,1.04,&d) && d.x>0 && !d.y);
+    assert(NeuralDriveTick(&s,1.05,&d) && d.x>0);
+    NeuralDriveSample(&s,a,a,1.04,1.05,150,16,2,.5,1000,.035,true);
+    assert(s.rateX<0 && !s.carryX);
+    assert(NeuralDriveTick(&s,1.06,&d) && d.x<0);
+    NeuralDriveSample(&s,a,middle,1.06,1.07,150,16,2,.5,1000,.035,true);
+    assert(!s.rateX && !s.rateY);
+    NeuralOverlayRect up=middle;
+    up.y+=.02;
+    NeuralDriveSample(&s,up,up,1.08,1.09,150,16,2,.5,1000,.035,true);
+    assert(s.rateY<0);
+    assert(!NeuralDriveTick(&s,1.2,&d) && !d.x && !d.y);
+    s=(NeuralDrive){0};
+    NeuralDriveSample(&s,middle,middle,2,2.01,150,16,2,.5,1000,.035,true);
+    NeuralRecordMove(&s,2.012,(NeuralRelativeDelta){5,0});
+    NeuralDriveSample(&s,middle,middle,2.03,2.04,150,16,2,.5,1000,.035,true);
+    assert(!s.rateX);
+    NeuralDriveSample(&s,middle,middle,2.05,2.06,150,16,2,.5,1000,.035,true);
+    assert(s.rateX>0);
+    assert(near(s.rateX,115.2));
+    NeuralDriveSample(&s,middle,middle,2.07,2.08,150,16,2,.5,1000,.035,true);
+    assert(!s.rateX);
+    for (int fps=30;fps<=60;fps+=30) {
+        s=(NeuralDrive){0};
+        int total=0;
+        for (int n=0;n<120;n++) {
+            double t=5+n/120.;
+            if (n%(120/fps)==0) {
+                NeuralOverlayRect right=middle;
+                right.x+=.125;
+                NeuralDriveSample(&s,right,right,t,t,150,16,2,.5,0,0,true);
+            }
+            assert(NeuralDriveTick(&s,t+1./120,&d));
+            total+=d.x;
+        }
+        assert(total>=479 && total<=481);
+    }
+}
+
 int main(void) {
+    testDrive();
     NeuralOverlayRect r;
     assert(NeuralOverlayAspectMatches(1920, 1080, 800, 450));
     assert(!NeuralOverlayAspectMatches(1080, 1920, 800, 450));

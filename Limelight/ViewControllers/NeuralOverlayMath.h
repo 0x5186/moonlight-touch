@@ -334,4 +334,91 @@ static inline NeuralRelativeDelta NeuralRelativeMotionStep(NeuralRelativeMotion 
     return NeuralRelativeMotionStepWithGain(state,errorX,errorY,maxStep,smoothingPercent,1.5);
 }
 
+// Screen coordinates in fractions of the video, positive right/down.
+// Keep a short record of the follow commands actually sent to the host.
+typedef struct { double time; int x,y; } NeuralSentMove;
+typedef struct {
+    double frame, tick, updated, x, y, vx, vy, rateX, rateY, carryX, carryY;
+    bool reliable;
+    NeuralSentMove sent[48];
+    unsigned next;
+} NeuralDrive;
+
+static inline void NeuralRecordMove(NeuralDrive *s,double now,NeuralRelativeDelta d) {
+    if (d.x || d.y) s->sent[s->next++ % 48]=(NeuralSentMove){now,d.x,d.y};
+}
+
+static inline double NeuralDriveVelocity(double change,double camera,double old,double dt,double smoothing) {
+    double speed=(change+camera)/dt;
+    // Do not amplify sub-pixel jitter or coast through a stop/reversal.
+    if (fabs(speed)<.018) return 0;
+    double retain=old*speed<=0 ? 0 : pow(NeuralClamp(smoothing,0,.9),dt*60);
+    return NeuralClamp(old*retain+speed*(1-retain),-3,3);
+}
+
+static inline double NeuralDriveRate(double error,double velocity,double seconds,double limit,double gain) {
+    double correction=fabs(error)<=.01 ? 0 : error*2*gain;
+    // Velocity remains active at zero position error. Bound it separately
+    // so extrapolation can never displace the entire centering command.
+    double lead=NeuralClamp(velocity*seconds*2*gain,-.75,.75);
+    return limit*NeuralClamp(correction+lead,-1,1);
+}
+
+static inline void NeuralDriveSample(NeuralDrive *s,NeuralOverlayRect raw,NeuralOverlayRect filtered,
+        double frame,double now,double ms,double cap,double gain,double smoothing,double calibration,
+        double delay,bool reliable) {
+    cap=NeuralClamp(isfinite(cap)?cap:16,1,160);
+    gain=NeuralClamp(isfinite(gain)?gain:2,1,4);
+    ms=NeuralClamp(isfinite(ms)?ms:0,0,150);
+    double x=raw.x+raw.width*.5, y=1-raw.y-raw.height*.5;
+    double dt=frame-s->frame;
+    if (!s->frame || dt<.008 || dt>.15 || !s->reliable || !reliable) {
+        *s=(NeuralDrive){0};
+    } else {
+        double cx=0,cy=0;
+        // Only compensate commands expected to be visible between these
+        // source frames. Calibration is counts per full image dimension.
+        if (calibration>0) {
+            for (unsigned i=0;i<48;i++) {
+                NeuralSentMove m=s->sent[i];
+                if (m.time>0 && m.time+delay>s->frame && m.time+delay<=frame) {
+                    cx+=m.x/calibration;
+                    cy+=m.y/calibration;
+                }
+            }
+        }
+        // Under-compensate to avoid self-sustaining motion at high gain.
+        double scale=cap*60*2*gain*ms*.001;
+        double weight=NeuralClamp(.60*calibration/fmax(1,scale),0,.8);
+        s->vx=NeuralDriveVelocity(x-s->x,cx*weight,s->vx,dt,smoothing);
+        s->vy=NeuralDriveVelocity(y-s->y,cy*weight,s->vy,dt,smoothing);
+    }
+    s->reliable=reliable;
+    s->frame=frame; s->x=x; s->y=y; s->updated=now;
+    if (!s->tick) s->tick=now;
+    double limit=NeuralClamp(cap,1,160)*60;
+    double seconds=NeuralClamp(ms,0,150)*.001;
+    double ex=filtered.x+filtered.width*.5-.5, ey=.5-filtered.y-filtered.height*.5;
+    if (fabs(x-.5)<=.01) ex=0;
+    if (fabs(y-.5)<=.01) ey=0;
+    s->rateX=NeuralDriveRate(ex,s->vx,seconds,limit,gain);
+    s->rateY=NeuralDriveRate(ey,s->vy,seconds,limit,gain);
+    if (s->carryX*s->rateX<=0) s->carryX=0;
+    if (s->carryY*s->rateY<=0) s->carryY=0;
+}
+
+static inline bool NeuralDriveTick(NeuralDrive *s,double now,NeuralRelativeDelta *out) {
+    *out=(NeuralRelativeDelta){0};
+    double elapsed=now-s->tick, age=now-s->updated;
+    if (!s->frame || !isfinite(now) || elapsed<0 || elapsed>.05 || age>.085 || now-s->frame>.15)
+        return false;
+    s->tick=now;
+    double dt=fmin(elapsed,1.0/60)*NeuralClamp((.085-age)/.035,0,1);
+    s->carryX+=s->rateX*dt;
+    s->carryY+=s->rateY*dt;
+    out->x=(int)trunc(s->carryX); out->y=(int)trunc(s->carryY);
+    s->carryX-=out->x; s->carryY-=out->y;
+    return true;
+}
+
 #endif
