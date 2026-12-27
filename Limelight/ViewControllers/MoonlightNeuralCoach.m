@@ -107,12 +107,6 @@ static double NeuralPreferencePercent(NSString *key,double fallback) {
     NSUserDefaults *defaults=NSUserDefaults.standardUserDefaults;
     return [defaults objectForKey:key]?[defaults doubleForKey:key]:fallback;
 }
-static CGRect NeuralConfiguredROI(void) {
-    NeuralOverlayRect r=NeuralROIFromPercent(NeuralPreferencePercent(@"NeuralROIWidth",60),
-        NeuralPreferencePercent(@"NeuralROIHeight",60),NeuralPreferencePercent(@"NeuralROICenterX",50),
-        NeuralPreferencePercent(@"NeuralROICenterY",50));
-    return CGRectMake(r.x,r.y,r.width,r.height);
-}
 static NeuralOverlayRect NeuralMathRect(CGRect r) {
     return (NeuralOverlayRect){r.origin.x,r.origin.y,r.size.width,r.size.height};
 }
@@ -266,7 +260,9 @@ static NSArray<NeuralDetectedObject *> *NeuralVisionAdvance(NeuralVisionBatch *b
             CGFloat dashes[]={6,4};
             CGContextSetLineDash(context,0,dashes,2);
             CGContextSetLineWidth(context,2.0);
-            CGContextStrokeRect(context,CGRectInset(CGRectMake(region.x,region.y,region.width,region.height),1,1));
+            CGFloat diameter=MIN(region.width,region.height);
+            CGRect circle=CGRectMake(region.x+(region.width-diameter)/2,region.y+(region.height-diameter)/2,diameter,diameter);
+            CGContextStrokeEllipseInRect(context,CGRectInset(circle,1,1));
             CGContextRestoreGState(context);
         }
         for (NeuralDetectedObject *object in self.observations) {
@@ -348,6 +344,7 @@ static NSArray<NeuralDetectedObject *> *NeuralVisionAdvance(NeuralVisionBatch *b
 @property(nonatomic,copy) NSData *key;
 @property(nonatomic,copy) NSArray<NSNumber *> *triggerKeys;
 @property(nonatomic) uint8_t recoilKey;
+@property(atomic) double lastVerified;
 @property(nonatomic,copy) void (^stateChanged)(BOOL connected,uint8_t buttons,double eventTime);
 @property(atomic) BOOL cancelled;
 @property(atomic,copy) NSString *submittedPIN;
@@ -565,6 +562,7 @@ static void NeuralM2PairTag(NSData *key,const char *label,uint8_t out[32]) {
                     uint64_t sequence=0; uint8_t buttons=0;
                     if (!NeuralM2TagEqual(expected,packet+9,sizeof(expected)) ||
                         !NeuralM2ParseButtons(packet,lastSequence,mode=='R',&sequence,&buttons)) break;
+                    self.lastVerified=CACurrentMediaTime();
                     lastSequence=sequence;
                     if (!verified || previous!=buttons) {
                         [self publishConnected:YES buttons:buttons];
@@ -640,6 +638,8 @@ static NSArray<NSNumber *> *NeuralValidatedPCKeys(id keys) {
     NeuralM2Session *_m2Session, *_m2PairSession;
     BOOL _m2Connected, _trackingOwnerM2;
     NeuralM2Trigger _m2Trigger, _recoilTrigger;
+    NSTimer *_recoilTimer;
+    double _recoilLast, _recoilResidual;
     // Protected by @synchronized(self): capture gates and statistics.
     BOOL _accepting, _paused, _busy, _hasPrevious, _usingDecodedVideo;
     double _detectorEndToEndSum, _detectorLastEndToEnd;
@@ -681,7 +681,8 @@ static NSArray<NSNumber *> *NeuralValidatedPCKeys(id keys) {
     VNCoreMLRequest *_detectorRequest;
     NSArray<NeuralDetectedObject *> *_detectorObservations;
     CGSize _detectorImageSize, _detectorInputSize;
-    CGRect _detectorROI, _detectorAppliedROI, _detectorImageRect;
+    double _circleDiameter;
+    CGRect _detectorAppliedROI, _detectorImageRect;
     double _detectorLastFrame, _detectorLastSuccess, _detectorIntervalSum, _detectorDuration, _detectorLastMS;
     NSUInteger _detectorRuns, _detectorErrors, _detectorIntervals, _detectorCount;
 
@@ -840,7 +841,36 @@ static NSArray<NSNumber *> *NeuralValidatedPCKeys(id keys) {
     [self updateM2Bridge];
     return YES;
 }
+- (void)stopRecoil {
+    [_recoilTimer invalidate];
+    _recoilTimer=nil;
+    _recoilResidual=0;
+}
+
+- (void)startRecoil {
+    [self stopRecoil];
+    double rate=NeuralPreferencePercent(@"NeuralRecoilRate",120);
+    if (!rate || !isfinite(rate) || !self.recoilHandler) return;
+    _recoilLast=CACurrentMediaTime();
+    __weak MoonlightNeuralCoach *weakSelf=self;
+    _recoilTimer=[NSTimer timerWithTimeInterval:1.0/60 repeats:YES block:^(NSTimer *timer) {
+        MoonlightNeuralCoach *coach=weakSelf;
+        if (!coach) { [timer invalidate]; return; }
+        double now=CACurrentMediaTime();
+        if (!coach->_m2Connected || !coach->_recoilTrigger.held || coach->_paused ||
+            !coach.recoilHandler || now-coach->_m2Session.lastVerified>.16) {
+            [coach stopRecoil];
+            return;
+        }
+        int dy=NeuralRecoilStep(&coach->_recoilResidual,rate,now-coach->_recoilLast);
+        coach->_recoilLast=now;
+        if (!coach.recoilHandler((short)dy)) [coach stopRecoil];
+    }];
+    [NSRunLoop.mainRunLoop addTimer:_recoilTimer forMode:NSRunLoopCommonModes];
+}
+
 - (void)stopM2Bridge {
+    [self stopRecoil];
     _m2Session.cancelled=YES;
     _m2Session=nil;
     _m2Connected=NO;
@@ -852,18 +882,21 @@ static NSArray<NSNumber *> *NeuralValidatedPCKeys(id keys) {
     NSAssert(NSThread.isMainThread,@"Bridge lifecycle must run on main thread");
     NSUserDefaults *prefs=NSUserDefaults.standardUserDefaults;
     NSInteger binding=[prefs objectForKey:@"NeuralRecoilKey"]?[prefs integerForKey:@"NeuralRecoilKey"]:1;
-    BOOL dual=_trackingRelative && [prefs boolForKey:@"NeuralRecoilEnabled"] &&
+    BOOL dual=[prefs boolForKey:@"NeuralRecoilEnabled"] &&
         binding>0 && binding<=255 && NeuralM2ValidTriggerKey((unsigned)binding);
-    BOOL allowed=[self isM2BridgeConfigured] && ([self pcFollowKeys].count>0 || dual) && _trackingEnabled &&
-        _wanted && _state==NeuralRunning && UIApplication.sharedApplication.applicationState==UIApplicationStateActive;
-    @synchronized (self) { allowed=allowed && _accepting && !_paused; }
+    BOOL follow=_trackingEnabled && _wanted && _state==NeuralRunning && _accepting;
+    NSArray<NSNumber *> *keys=follow ? [self pcFollowKeys] : @[];
+    BOOL allowed=[self isM2BridgeConfigured] && (keys.count || dual) && !_paused &&
+        UIApplication.sharedApplication.applicationState==UIApplicationStateActive;
     if (!allowed) { [self stopM2Bridge]; return; }
-    if (_m2Session) return;
+    uint8_t recoilKey=dual?(uint8_t)binding:0;
+    if (_m2Session && _m2Session.recoilKey==recoilKey && [_m2Session.triggerKeys isEqualToArray:keys]) return;
+    [self stopM2Bridge];
     NeuralM2Session *session=[NeuralM2Session new];
     session.host=_m2Host;
     session.key=_m2Key;
-    session.triggerKeys=[self pcFollowKeys];
-    session.recoilKey=dual?(uint8_t)binding:0;
+    session.triggerKeys=keys;
+    session.recoilKey=recoilKey;
     _m2Session=session;
     __weak MoonlightNeuralCoach *weakSelf=self;
     __weak NeuralM2Session *weakSession=session;
@@ -872,7 +905,9 @@ static NSArray<NSNumber *> *NeuralValidatedPCKeys(id keys) {
         NeuralM2Session *active=weakSession;
         if (!coach || !active || coach->_m2Session!=active) return;
         coach->_m2Connected=connected;
-        NeuralM2TriggerUpdate(&coach->_recoilTrigger,connected,(buttons&2)!=0);
+        NeuralM2Action recoil=NeuralM2TriggerUpdate(&coach->_recoilTrigger,connected,(buttons&2)!=0);
+        if (!connected || recoil==NeuralM2End) [coach stopRecoil];
+        else if (recoil==NeuralM2Begin && CACurrentMediaTime()-eventTime<=.16) [coach startRecoil];
         NeuralM2Action action=NeuralM2TriggerUpdate(&coach->_m2Trigger,connected,(buttons&1)!=0);
         if (!connected || action==NeuralM2End) {
             if (coach->_trackingOwnerM2) [coach trackingReleased];
@@ -1042,9 +1077,6 @@ static NSArray<NSNumber *> *NeuralValidatedPCKeys(id keys) {
     NeuralOverlayRect target=NeuralTrackingTarget(NeuralMathRect(box),NeuralMathRect(forecast),_trackingRelative);
     if (_trackingRelative)
         target=NeuralFilterTarget(&_cameraFilter,target,frame,!_trackingContinuity.confirmed);
-    // Change only the commanded center. Keep measured and predicted history intact.
-    if (_trackingRelative && _recoilTrigger.held)
-        target=NeuralRecoilTarget(target,NeuralPreferencePercent(@"NeuralRecoilOffset",3));
     CGRect content=CGRectIsEmpty(imageRect)?_detectionOverlay.bounds:imageRect;
     CGPoint point=CGPointMake(content.origin.x+(target.x+target.width/2)*content.size.width,
                              content.origin.y+(1.0-(target.y+target.height/2))*content.size.height);
@@ -1090,7 +1122,7 @@ static NSArray<NSNumber *> *NeuralValidatedPCKeys(id keys) {
             [self trackingReleased];
             return;
         }
-        roi=CGRectIsEmpty(_detectorAppliedROI)?_detectorROI:_detectorAppliedROI;
+        roi=_detectorAppliedROI;
         imageSize=_detectorImageSize;
         imageRect=_detectorImageRect;
         if (_state == NeuralStarting) status = @"Neural • autorisation iOS";
@@ -1119,7 +1151,7 @@ static NSArray<NSNumber *> *NeuralValidatedPCKeys(id keys) {
     }
     if (_trackingEnabled && _m2Session) {
         NSString *pc=_m2Connected ? @"PC prêt" : @"PC en attente";
-        if (_trackingRelative && _trackingHeld && _recoilTrigger.held && confirmed)
+        if (_recoilTimer.isValid)
             pc=@"Recul actif";
         status=[NSString stringWithFormat:@"%@ • %@",pc,status];
     }
@@ -1222,7 +1254,7 @@ static NSArray<NSNumber *> *NeuralValidatedPCKeys(id keys) {
     _detectorImageRect=CGRectZero;
     _detectorEndToEndSum=_detectorLastEndToEnd=0;
     _detectorStaleDrops=0;
-    _detectorROI=NeuralConfiguredROI();
+    _circleDiameter=NeuralPreferencePercent(@"NeuralCircleDiameter",60);
     _detectorAppliedROI=CGRectZero;
     _detectorLastFrame = _detectorLastSuccess = _detectorIntervalSum = _detectorDuration = _detectorLastMS = 0;
     _detectorRuns = _detectorErrors = _detectorIntervals = _detectorCount = 0;
@@ -1236,7 +1268,7 @@ static NSArray<NSNumber *> *NeuralValidatedPCKeys(id keys) {
         if (_paused != paused) {
             _paused = paused;
             if (!paused) {
-                _detectorROI=NeuralConfiguredROI();
+                _circleDiameter=NeuralPreferencePercent(@"NeuralCircleDiameter",60);
                 _detectorAppliedROI=CGRectZero;
             }
             _hasPrevious = NO;
@@ -1462,6 +1494,7 @@ static NSArray<NSNumber *> *NeuralValidatedPCKeys(id keys) {
     NSAssert(NSThread.isMainThread, @"Neural lifecycle must run on main thread");
     [self cancelM2Pairing];
     [self stopM2Bridge];
+    @synchronized(self) { _paused=YES; }
     _wanted = NO;
     _trackingEnabled=NO;
     _trackingRelative=NO;
@@ -1519,7 +1552,7 @@ static NSArray<NSNumber *> *NeuralValidatedPCKeys(id keys) {
     VNCoreMLRequest *detectorRequest = nil;
     BOOL detectorLoadFailed = NO, hybrid=NO, adaptive=NO;
     NeuralVisionBatch *hybridBatch=nil;
-    CGRect detectorROI=CGRectMake(0,0,1,1);
+    double diameterPercent=60;
     @synchronized (self) {
         if (!_accepting || _paused || direct!=_usingDecodedVideo) return;
         if (pending && (!_hybridLatest || expectedGeneration!=_generation)) return;
@@ -1589,7 +1622,7 @@ static NSArray<NSNumber *> *NeuralValidatedPCKeys(id keys) {
         detectorURL = _detectorURL;
         detectorRequest = _detectorRequest;
         detectorLoadFailed = _detectorLoadFailed;
-        detectorROI=_detectorROI;
+        diameterPercent=_circleDiameter;
         hybrid=_hybridMode && direct;
         adaptive=hybrid && _hybridAdaptive;
         hybridBatch=_hybridBatch;
@@ -1647,6 +1680,10 @@ static NSArray<NSNumber *> *NeuralValidatedPCKeys(id keys) {
             NSError *detectorError = nil;
             BOOL detectorPerformed = NO, detectorOK = NO, loadFailed = NO;
             NSArray<NeuralDetectedObject *> *objects = nil;
+            BOOL rotated=orientation>=kCGImagePropertyOrientationLeftMirrored;
+            double width=CVPixelBufferGetWidth(buffer), height=CVPixelBufferGetHeight(buffer);
+            NeuralOverlayRect circle=NeuralCircleBounds(rotated?height:width,rotated?width:height,diameterPercent);
+            CGRect detectorROI=CGRectMake(circle.x,circle.y,circle.width,circle.height);
             CGRect appliedROI=detectorROI;
             NSUInteger objectCount = 0;
             double detectorTime = 0;
@@ -1715,7 +1752,8 @@ static NSArray<NSNumber *> *NeuralValidatedPCKeys(id keys) {
                             VNClassificationObservation *label = object.labels.firstObject;
                             NeuralOverlayRect mapped;
                             if (!label || !isfinite(label.confidence) ||
-                                !NeuralROIMapRect(NeuralMathRect(appliedROI),NeuralMathRect(object.boundingBox),&mapped)) continue;
+                                !NeuralROIMapRect(NeuralMathRect(appliedROI),NeuralMathRect(object.boundingBox),&mapped) ||
+                                !NeuralCircleContainsCenter(circle,mapped)) continue;
                             objectCount++;
                             if (accepted.count<64) {
                                 NeuralDetectedObject *item=[NeuralDetectedObject new];
@@ -1766,7 +1804,7 @@ static NSArray<NSNumber *> *NeuralValidatedPCKeys(id keys) {
                             self->_detectorCount=objectCount;
                             self->_detectorImageSize=imageSize;
                             self->_detectorImageRect=imageRect;
-                            self->_detectorAppliedROI=appliedROI;
+                            self->_detectorAppliedROI=detectorROI;
                             self->_hybridLastWasVision=YES;
                         } else {
                             self->_detectorObservations=nil;
@@ -1794,7 +1832,7 @@ static NSArray<NSNumber *> *NeuralValidatedPCKeys(id keys) {
                             self->_detectorCount = objectCount;
                             self->_detectorObservations = objects;
                             self->_detectorImageSize = imageSize;
-                            self->_detectorAppliedROI=appliedROI;
+                            self->_detectorAppliedROI=detectorROI;
                             self->_detectorError = nil;
                         } else if (detectorPerformed || loadFailed) {
                             self->_detectorErrors++;
@@ -1921,8 +1959,7 @@ static NSArray<NSNumber *> *NeuralValidatedPCKeys(id keys) {
             [report appendFormat:@"\nImage source : %.0f × %.0f • fin d’inférence depuis réception : %.1f ms (moy.) • dernière %.1f ms • images périmées %lu",
                 _detectorImageSize.width,_detectorImageSize.height,_detectorRuns?_detectorEndToEndSum/_detectorRuns:0,_detectorLastEndToEnd,(unsigned long)_detectorStaleDrops];
             if (_detectorError) [report appendFormat:@"\nErreur Core ML : %@",_detectorError];
-            [report appendFormat:@"\nZone : %.0f × %.0f %% du cadre (rectangle bleu).",
-                _detectorROI.size.width*100,_detectorROI.size.height*100];
+            [report appendFormat:@"\nZone circulaire · diamètre %.0f %% du petit côté",_circleDiameter];
             [report appendString:_trackingEnabled?(_trackingRelative?@"\nTest caméra relative : seulement pendant le maintien de Suivre.":@"\nTest curseur absolu : seulement pendant le maintien de Suivre."):@"\nMode détection : aucune commande automatique."];
             if ([self isM2BridgeConfigured]) [report appendFormat:@"\nRaccourci PC : %@ · %@ (%@).", [self pcFollowKeyLabel],_m2Host,[self pcFollowKeys].count==0?@"désactivé":(_m2Connected?@"connecté":@"en attente")];
         } else [report appendString:@"\nIA locale pré-entraînée (similarité visuelle). Aucun score de visée ni commande automatique."];

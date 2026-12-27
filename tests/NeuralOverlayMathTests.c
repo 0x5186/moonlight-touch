@@ -167,11 +167,25 @@ int main(void) {
         assert(near(NeuralFilterTarget(&filter,left,2+2*dt,true).x,left.x));
         assert(near(NeuralFilterTarget(&filter,right,3,false).x,right.x));
     }
-    assert(near(NeuralRecoilTarget(center,3).y,center.y-.03));
-    assert(near(NeuralRecoilTarget(center,-3).y,center.y+.03));
-    assert(near(NeuralRecoilTarget(center,0).y,center.y));
-    assert(near(NeuralRecoilTarget(center,30).y,center.y-.20));
-    assert(near(NeuralRecoilTarget(center,3).x,center.x));
-    assert(near(NeuralRecoilTarget(center,NAN).y,center.y));
+    double residual=0;
+    for (int hz=30;hz<=120;hz*=2) {
+        int counts=0;
+        for (int n=0;n<hz;n++) counts+=NeuralRecoilStep(&residual,120,1.0/hz);
+        assert(counts==120);
+    }
+    assert(NeuralRecoilStep(&residual,-120,1.0/60)==-2);
+    assert(NeuralRecoilStep(&residual,120,.2)==0);
+    assert(NeuralRecoilStep(&residual,0,.02)==0);
+    assert(NeuralRecoilStep(&residual,1200,1.0/60)==10);
+    NeuralOverlayRect circle=NeuralCircleBounds(1920,1080,60);
+    assert(near(circle.width*1920,648) && near(circle.height*1080,648));
+    assert(NeuralCircleContainsCenter(circle,center));
+    assert(!NeuralCircleContainsCenter(circle,(NeuralOverlayRect){.335,.205,.01,.01}));
+    assert(NeuralCircleContainsCenter(circle,(NeuralOverlayRect){.495,.795,.01,.01}));
+    circle=NeuralCircleBounds(1080,1920,100);
+    assert(near(circle.width,1) && near(circle.height*1920,1080));
+    assert(!NeuralCircleContainsCenter(circle,(NeuralOverlayRect){.1,.25,.01,.01}));
+    assert(NeuralCircleContainsCenter(circle,center));
+    assert(!NeuralCircleContainsCenter(NeuralCircleBounds(0,0,20),center));
     return 0;
 }

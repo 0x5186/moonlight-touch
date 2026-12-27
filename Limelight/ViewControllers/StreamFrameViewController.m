@@ -322,7 +322,7 @@ typedef NS_ENUM(NSInteger, TouchMenuPage) {
     return @[@"Souris",@"Touches de fonction",@"Modificateurs"][section];
 }
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
-    if (self.recoil) return section==0 ? @"Choisis une touche à maintenir pendant le suivi 3D." : nil;
+    if (self.recoil) return section==0 ? @"Maintiens cette touche pour activer le recul, avec ou sans suivi." : nil;
     return section==0?@"Maintenir une touche cochée suffit. Relâche toutes les touches cochées pour arrêter. Aucune sélection = suivi tactile uniquement.":nil;
 }
 - (void)tableView:(UITableView *)tableView willDisplayHeaderView:(UIView *)view forSection:(NSInteger)section {
@@ -422,10 +422,7 @@ static BOOL NeuralIsDetectionAction(NSString *action) {
             [self group:@"Source vidéo · bêta" rows:@[
                 [self item:@"neuralDirectToggle" title:[NSUserDefaults.standardUserDefaults boolForKey:@"NeuralDirectDecoder"]?@"Décodeur direct : activé au prochain stream":@"Décodeur direct : désactivé" detail:@"VideoToolbox local (H.264 / HEVC SDR). Déconnecte puis reconnecte le stream pour appliquer. ReplayKit reste disponible." kind:@"link"]]],
             [self group:@"Zone de détection" rows:@[
-                [self slider:@"NeuralROIWidth" title:@"Largeur" detail:@"100 % = toute la largeur de l’image." min:10 max:100 step:5 fallback:60 unit:@" %"],
-                [self slider:@"NeuralROIHeight" title:@"Hauteur" detail:@"100 % = toute la hauteur de l’image." min:10 max:100 step:5 fallback:60 unit:@" %"],
-                [self slider:@"NeuralROICenterX" title:@"Position horizontale" detail:@"0 % = gauche, 100 % = droite. La zone reste dans l’image." min:0 max:100 step:5 fallback:50 unit:@" %"],
-                [self slider:@"NeuralROICenterY" title:@"Position verticale" detail:@"0 % = haut, 100 % = bas. La zone reste dans l’image." min:0 max:100 step:5 fallback:50 unit:@" %"]]],
+                [self slider:@"NeuralCircleDiameter" title:@"Diamètre du cercle" detail:@"Cercle centré sur la vidéo. Seuls les objets dont le centre est dans le cercle sont retenus." min:10 max:100 step:5 fallback:60 unit:@" %"]]],
             [self group:@"Test du curseur (bureau)" rows:@[
                 [self item:@"neuralTrack30" title:@"Suivi du curseur absolu" detail:@"Pour le bureau : direct jusqu’à 60 i/s ou ReplayKit 30 i/s. Maintiens Suivre. Aucun clic." kind:@"link"]]],
             [self group:@"Démo 3D personnelle · caméra relative" rows:@[
@@ -433,16 +430,16 @@ static BOOL NeuralIsDetectionAction(NSString *action) {
                 [self slider:@"NeuralRelativeMaxStep" title:@"Déplacement maximal" detail:@"Limite par image et par axe. Commence à 16, puis augmente progressivement." min:1 max:NeuralRelativeMaxStepLimit step:1 fallback:16 unit:@" unités"],
                 [self slider:@"NeuralRelativeGain" title:@"Réactivité" detail:@"Augmente la correction pour un même écart. Garde la limite de déplacement." min:100 max:400 step:25 fallback:200 unit:@" %"],
                 [self slider:@"NeuralRelativeSmoothing" title:@"Lissage" detail:@"Plus élevé = mouvement plus progressif, mais plus lent à réagir." min:0 max:90 step:5 fallback:50 unit:@" %"]]],
-            [self group:@"Recul · suivi relatif 3D" rows:@[
-                [self item:@"NeuralRecoilEnabled" title:@"Activer le recul" detail:@"Avec le nouveau compagnon PC, maintiens la touche de recul pendant le suivi. Relâche pour revenir au centre de la cible." kind:@"switch"],
-                [self slider:@"NeuralRecoilOffset" title:@"Correction verticale" detail:@"En pourcentage de la hauteur vidéo. Positif vers le bas, négatif vers le haut." min:-20 max:20 step:1 fallback:3 unit:@" %"]]],
+            [self group:@"Recul indépendant" rows:@[
+                [self item:@"NeuralRecoilEnabled" title:@"Activer le recul" detail:@"Maintiens la touche de recul pour déplacer la souris, même sans suivi ni détection. Relâche pour arrêter." kind:@"switch"],
+                [self slider:@"NeuralRecoilRate" title:@"Correction verticale" detail:@"Positif vers le bas, négatif vers le haut. Zéro coupe le mouvement." min:-600 max:600 step:10 fallback:120 unit:@" unités/s"]]],
             [self group:@"Détection clavier et souris · PC" rows:@[
-                [self item:@"neuralM2Pair" title:@"Associer le PC" detail:[self.neuralCoach isM2BridgeConfigured]?[NSString stringWithFormat:@"Hôte %@ configuré pour cette session. Le compagnon se connecte uniquement en mode suivi.",[self.neuralCoach m2BridgeHost]]:@"Lance le compagnon Windows, saisis son IP puis le PIN à quatre chiffres et valide sur le PC. La touche Windows reste normale." kind:@"link"],
+                [self item:@"neuralM2Pair" title:@"Associer le PC" detail:[self.neuralCoach isM2BridgeConfigured]?[NSString stringWithFormat:@"Hôte %@ configuré pour cette session. Le compagnon se connecte pour le suivi ou le recul.",[self.neuralCoach m2BridgeHost]]:@"Lance le compagnon Windows, saisis son IP puis le PIN à quatre chiffres et valide sur le PC. La touche Windows reste normale." kind:@"link"],
                 [self item:@"neuralPCKey" title:@"Touches Suivre" detail:[NSString stringWithFormat:@"%@ · jusqu’à %lu touches, une seule suffit. La même touche peut aussi activer le recul.",[self.neuralCoach pcFollowKeyLabel],(unsigned long)[MoonlightNeuralCoach pcFollowKeyLimit]] kind:@"link"],
                 [self item:@"recoilKey" title:@"Touche de recul" detail:[MoonlightNeuralCoach pcFollowLabelForKey:([d objectForKey:@"NeuralRecoilKey"]?[d integerForKey:@"NeuralRecoilKey"]:1)] kind:@"link"],
                 [self item:@"neuralM2Clear" title:@"Déconnecter le PC" detail:@"Désactive la liaison et oublie la clé de cette session." kind:@"link"]]],
             [self group:@"Session" rows:@[
-                [self item:@"neuralStop" title:@"Arrêter le suivi" detail:@"Arrête aussi la détection et la capture." kind:@"danger"]]],
+                [self item:@"neuralStop" title:@"Arrêter le suivi" detail:@"Arrête la détection et la capture. Le recul reste disponible." kind:@"danger"]]],
             [self group:@"Diagnostic" rows:@[[self item:@"neuralReport" title:@"Mesures de la session" detail:[self.neuralCoach report] kind:@"info"]]],
         ];
     }
@@ -1139,6 +1136,15 @@ static BOOL NeuralIsDetectionAction(NSString *action) {
 #if !TARGET_OS_TV
     [_neuralCoach attachDetectionOverlayToView:self.view];
     __weak StreamFrameViewController *weakNeuralSelf=self;
+    _neuralCoach.recoilHandler=^BOOL(short dy) {
+        StreamFrameViewController *owner=weakNeuralSelf;
+        if (!owner || !owner->_neuralStreamReady || owner->_touchStreamEnded ||
+            owner->_touchSettingsNavigation || owner.presentedViewController ||
+            UIApplication.sharedApplication.applicationState!=UIApplicationStateActive ||
+            !owner.view.window || owner.navigationController.topViewController!=owner ||
+            !owner->_streamView.window) return NO;
+        return !dy || LiSendMouseMoveEvent(0,dy)==0;
+    };
     [_neuralCoach setCursorHandler:^BOOL(CGPoint point, BOOL relative, BOOL firstFrame) {
         StreamFrameViewController *strongSelf=weakNeuralSelf;
         if (!strongSelf || !strongSelf->_neuralStreamReady || strongSelf->_touchStreamEnded ||
@@ -1380,7 +1386,10 @@ static BOOL NeuralIsDetectionAction(NSString *action) {
             [strongSelf->_controllerSupport setTouchPatternAvailable:available];
             if ([action isEqualToString:@"hud"]) [strongSelf->_streamView beginHUDEditing];
             else if ([action isEqualToString:@"bindings"]) [strongSelf showMNKBindingsPage:0];
-            else if ([action isEqualToString:@"neuralStop"]) [strongSelf stopNeuralCoach];
+            else if ([action isEqualToString:@"neuralStop"]) {
+                [strongSelf stopNeuralCoach];
+                [strongSelf->_neuralCoach setPaused:NO];
+            }
             else if (NeuralIsDetectionAction(action)) {
                 [strongSelf->_neuralCoach setTrackingEnabled:NO relative:NO];
                 BOOL relative=[action isEqualToString:@"neuralRelative30"];

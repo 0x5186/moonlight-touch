@@ -257,12 +257,31 @@ static inline unsigned int NeuralFollowTargetFPS(bool directRequested,bool direc
     return directAvailable && !runningReplayKit ? 60 : 30;
 }
 
-// Vision Y grows upward. Keep the requested center inside the video.
-static inline NeuralOverlayRect NeuralRecoilTarget(NeuralOverlayRect target,double percent) {
-    if (!isfinite(percent) || percent==0) return target;
-    double cy=target.y+target.height*.5-NeuralClamp(percent,-20,20)/100;
-    target.y=NeuralClamp(cy,.0001,.9999)-target.height*.5;
-    return target;
+// Accumulate fractional mouse counts, without catching up after a stall.
+static inline int NeuralRecoilStep(double *residual,double rate,double dt) {
+    if (!isfinite(rate) || !isfinite(dt) || dt<=0 || dt>.1 || !rate) {
+        *residual=0;
+        return 0;
+    }
+    double amount=*residual+NeuralClamp(rate,-600,600)*fmin(dt,1.0/30);
+    int counts=(int)trunc(amount);
+    *residual=amount-counts;
+    return counts;
+}
+
+static inline NeuralOverlayRect NeuralCircleBounds(double width,double height,double percent) {
+    if (!isfinite(width) || !isfinite(height) || width<=0 || height<=0)
+        return (NeuralOverlayRect){0};
+    double diameter=fmin(width,height)*NeuralClamp(isfinite(percent)?percent:60,10,100)/100;
+    double w=diameter/width, h=diameter/height;
+    return (NeuralOverlayRect){(1-w)*.5,(1-h)*.5,w,h};
+}
+
+static inline bool NeuralCircleContainsCenter(NeuralOverlayRect circle,NeuralOverlayRect box) {
+    if (!(circle.width>0 && circle.height>0)) return false;
+    double dx=(2*(box.x-circle.x)+box.width-circle.width)/circle.width;
+    double dy=(2*(box.y-circle.y)+box.height-circle.height)/circle.height;
+    return dx*dx+dy*dy<=1.0000001;
 }
 
 enum { NeuralRelativeMaxStepLimit = 160 };
