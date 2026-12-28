@@ -4,18 +4,29 @@
 static int near(double a, double b) { return fabs(a - b) < 0.000001; }
 
 int main(void) {
-    NeuralRelativeDelta d=NeuralCenterDelta(.1,-.05,20,70);
+    NeuralRelativeDelta d=NeuralCenterDelta(.1,-.05,20,20,70);
     assert(d.x==20 && d.y==-10);
-    d=NeuralCenterDelta(-.1,.05,20,70);
+    d=NeuralCenterDelta(-.1,.05,20,20,70);
     assert(d.x==-20 && d.y==10);
-    d=NeuralCenterDelta(0,0,20,70);
+    d=NeuralCenterDelta(0,0,20,20,70);
     assert(!d.x && !d.y);
-    d=NeuralCenterDelta(.5,-.5,100,70);
+    d=NeuralCenterDelta(.5,-.5,100,100,70);
     assert(d.x==70 && d.y==-70);
-    d=NeuralCenterDelta(.005,0,20,70);
+    d=NeuralCenterDelta(.005,0,20,20,70);
     assert(d.x==1 && !d.y);
-    d=NeuralCenterDelta(NAN,1,20,70);
+    d=NeuralCenterDelta(NAN,1,20,20,70);
     assert(!d.x && !d.y);
+    // A fast horizontal pan must not amplify a small vertical shift.
+    d=NeuralCenterDelta(.1,.01,100,10,160);
+    assert(d.x==100 && d.y==1);
+    d=NeuralCenterDelta(.1,-.01,100,10,160);
+    assert(d.x==100 && d.y==-1);
+    d=NeuralCenterDelta(-.2,.004,100,10,160);
+    assert(d.x==-160 && d.y==0);
+    d=NeuralCenterDelta(0,0,100,10,160);
+    assert(!d.x && !d.y);
+    d=NeuralCenterDelta(.1,.1,NAN,NAN,160);
+    assert(d.x==20 && d.y==10);
     NeuralOverlayRect r;
     assert(NeuralOverlayAspectMatches(1920, 1080, 800, 450));
     assert(!NeuralOverlayAspectMatches(1080, 1920, 800, 450));

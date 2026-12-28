@@ -702,10 +702,11 @@ static const double X1_MOUSE_SPEED_DIVISOR = 2.5;
     if (!CGRectContainsPoint(video,location)) return NO;
     NSUserDefaults *defaults=NSUserDefaults.standardUserDefaults;
     double cap=[defaults objectForKey:@"NeuralRelativeMaxStep"]?[defaults doubleForKey:@"NeuralRelativeMaxStep"]:16;
-    double counts=[defaults objectForKey:@"NeuralCenterCounts"]?[defaults doubleForKey:@"NeuralCenterCounts"]:20;
+    double horizontal=[defaults objectForKey:@"NeuralCenterCounts"]?[defaults doubleForKey:@"NeuralCenterCounts"]:20;
+    double vertical=[defaults objectForKey:@"NeuralVerticalCounts"]?[defaults doubleForKey:@"NeuralVerticalCounts"]:10;
     NeuralRelativeDelta delta=NeuralCenterDelta((location.x-CGRectGetMidX(video))/size.width,
                                                (location.y-CGRectGetMidY(video))/size.height,
-                                               counts,cap);
+                                               horizontal,vertical,cap);
     if (!delta.x && !delta.y) return YES;
     return LiSendMouseMoveEvent((short)delta.x,(short)delta.y)==0;
 }

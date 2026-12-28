@@ -427,7 +427,8 @@ static BOOL NeuralIsDetectionAction(NSString *action) {
             [self group:@"Démo 3D personnelle · caméra relative" rows:@[
                 [self item:@"neuralRelative30" title:@"Activer le suivi relatif 3D" detail:@"Lance la détection Core ML et le suivi à la souris. Maintiens Suivre ou une touche PC." kind:@"link"],
                 [self slider:@"NeuralRelativeMaxStep" title:@"Déplacement maximal" detail:@"Limite par axe et par détection." min:1 max:NeuralRelativeMaxStepLimit step:1 fallback:16 unit:@" unités"],
-                [self slider:@"NeuralCenterCounts" title:@"Correction du centre" detail:@"Unités souris pour un écart de 10 % de l’image. Ajuste selon la sensibilité de la caméra." min:1 max:100 step:1 fallback:20 unit:@" unités"]]],
+                [self slider:@"NeuralCenterCounts" title:@"Centrage horizontal" detail:@"Unités souris pour un écart de 10 % de la largeur de la vidéo." min:1 max:100 step:1 fallback:20 unit:@" unités"],
+                [self slider:@"NeuralVerticalCounts" title:@"Centrage vertical" detail:@"Unités souris pour un écart de 10 % de la hauteur. Diminue si la caméra oscille." min:1 max:100 step:1 fallback:10 unit:@" unités"]]],
             [self group:@"Recul indépendant" rows:@[
                 [self item:@"NeuralRecoilEnabled" title:@"Activer le recul" detail:@"Maintiens la touche de recul pour déplacer la souris, même sans suivi ni détection. Relâche pour arrêter." kind:@"switch"],
                 [self slider:@"NeuralRecoilRate" title:@"Correction verticale" detail:@"Positif vers le bas, négatif vers le haut. Zéro coupe le mouvement." min:-600 max:600 step:10 fallback:120 unit:@" unités/s"]]],

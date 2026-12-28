@@ -167,14 +167,17 @@ enum { NeuralRelativeMaxStepLimit = 160 };
 
 typedef struct { int x,y; } NeuralRelativeDelta;
 
-// Error is a fraction of the full video dimension. Each observation stands alone.
-static inline NeuralRelativeDelta NeuralCenterDelta(double x,double y,double counts,double maxStep) {
+// Each axis is calibrated in mouse counts per 10% of its video dimension.
+// A result depends only on the current detection, including on reversal.
+static inline NeuralRelativeDelta NeuralCenterDelta(double x,double y,double horizontal,
+        double vertical,double maxStep) {
     if (!isfinite(x) || !isfinite(y)) return (NeuralRelativeDelta){0};
-    double scale=10*NeuralClamp(isfinite(counts)?counts:20,1,100);
+    double scaleX=10*NeuralClamp(isfinite(horizontal)?horizontal:20,1,100);
+    double scaleY=10*NeuralClamp(isfinite(vertical)?vertical:10,1,100);
     double cap=floor(NeuralClamp(isfinite(maxStep)?maxStep:16,1,NeuralRelativeMaxStepLimit));
     return (NeuralRelativeDelta){
-        (int)lround(NeuralClamp(x*scale,-cap,cap)),
-        (int)lround(NeuralClamp(y*scale,-cap,cap))
+        (int)lround(NeuralClamp(x*scaleX,-cap,cap)),
+        (int)lround(NeuralClamp(y*scaleY,-cap,cap))
     };
 }
 
