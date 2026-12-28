@@ -1220,7 +1220,7 @@ static NSArray<NSNumber *> *NeuralValidatedPCKeys(id keys) {
         }
     }
     double ms=_trackingRelative ? NeuralPreferencePercent(@"NeuralVisualForecastMS",50) : 0;
-    BOOL continuous=isfinite(ms) && ms>0;
+    BOOL continuous=_trackingRelative;
     NeuralOverlayRect raw=NeuralMathRect(box);
     if (!NeuralVisualBoxValid(raw) || (continuous && now-frame>.15)) {
         [self waitForTrackingAtTime:now];

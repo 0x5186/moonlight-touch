@@ -340,6 +340,8 @@ typedef struct { double time; int x,y; } NeuralSentMove;
 typedef struct {
     double frame, tick, updated, x, y, vx, vy, rateX, rateY, carryX, carryY;
     double previousVX, previousVY;
+    double budgetX, budgetY;
+    bool heldX, heldY;
     bool reliable;
     NeuralSentMove sent[48];
     unsigned next;
@@ -368,12 +370,26 @@ static inline double NeuralDriveVelocity(double change, double *previous, double
     return old*retain+estimate*(1-retain);
 }
 
-static inline double NeuralDriveRate(double error,double velocity,double seconds,double limit,double gain) {
-    double correction=fabs(error)<=.01 ? 0 : error*2*gain;
-    // Velocity remains active at zero position error. Bound it separately
-    // so extrapolation can never displace the entire centering command.
-    double lead=NeuralClamp(velocity*seconds*2*gain,-.75,.75);
-    return limit*NeuralClamp(correction+lead,-1,1);
+// Stop each axis inside the box. A wider release threshold prevents
+// re-engagement on the next small change in box position or size.
+static inline double NeuralBoxRate(double raw, double filtered, double extent,
+        double lead, double pending, double counts, double horizon,
+        double limit, double gain, bool *held, double *budget) {
+    double inner=fmin(.12*extent,.035);
+    double outer=fmin(.24*extent,.065);
+    *held=fabs(raw)<=(*held ? outer : inner);
+    *budget=0;
+    if (*held || raw*filtered<=0) return 0;
+
+    // Never spend the same distance twice while waiting for video feedback.
+    double sign=raw>0 ? 1 : -1;
+    double remaining=fabs(raw)*counts-fmax(0,sign*pending);
+    if (remaining<=0) return 0;
+    *budget=ceil(remaining);
+    double error=fmin(fabs(filtered),remaining/counts);
+    double advance=NeuralClamp(sign*lead,-.5*error,fmin(.25*extent,error));
+    double requested=limit*NeuralClamp((error+advance)*2*gain,0,1);
+    return sign*fmin(requested,remaining/horizon);
 }
 
 static inline void NeuralDriveSample(NeuralDrive *s,NeuralOverlayRect raw,NeuralOverlayRect filtered,
@@ -384,21 +400,24 @@ static inline void NeuralDriveSample(NeuralDrive *s,NeuralOverlayRect raw,Neural
     ms=NeuralClamp(isfinite(ms)?ms:0,0,150);
     double x=raw.x+raw.width*.5, y=1-raw.y-raw.height*.5;
     double dt=frame-s->frame;
-    if (!s->frame || dt<.008 || dt>.15 || !s->reliable || !reliable) {
-        *s=(NeuralDrive){0};
-    } else {
-        double cx=0,cy=0;
-        // Only compensate commands expected to be visible between these
-        // source frames. Calibration is counts per full image dimension.
-        if (calibration>0) {
-            for (unsigned i=0;i<48;i++) {
-                NeuralSentMove m=s->sent[i];
-                if (m.time>0 && m.time+delay>s->frame && m.time+delay<=frame) {
-                    cx+=m.x/calibration;
-                    cy+=m.y/calibration;
-                }
-            }
+    if (!s->frame || dt<.008 || dt>.15) *s=(NeuralDrive){0};
+    double counts=calibration>0 ? calibration : 1000;
+    double pendingX=0,pendingY=0,cx=0,cy=0;
+    for (unsigned i=0;i<48;i++) {
+        NeuralSentMove m=s->sent[i];
+        if (!m.time) continue;
+        double visible=m.time+delay;
+        if (visible>frame && calibration>0) {
+            pendingX+=m.x;
+            pendingY+=m.y;
+        } else if (visible>s->frame && calibration>0) {
+            cx+=m.x/counts;
+            cy+=m.y/counts;
         }
+    }
+    if (!s->reliable || !reliable || !ms) {
+        s->vx=s->vy=s->previousVX=s->previousVY=0;
+    } else {
         // Under-compensate to avoid self-sustaining motion at high gain.
         double scale=cap*60*2*gain*ms*.001;
         double weight=NeuralClamp(.60*calibration/fmax(1,scale),0,.8);
@@ -411,10 +430,12 @@ static inline void NeuralDriveSample(NeuralDrive *s,NeuralOverlayRect raw,Neural
     double limit=NeuralClamp(cap,1,160)*60;
     double seconds=NeuralClamp(ms,0,150)*.001;
     double ex=filtered.x+filtered.width*.5-.5, ey=.5-filtered.y-filtered.height*.5;
-    if (fabs(x-.5)<=.01) ex=0;
-    if (fabs(y-.5)<=.01) ey=0;
-    s->rateX=NeuralDriveRate(ex,s->vx,seconds,limit,gain);
-    s->rateY=NeuralDriveRate(ey,s->vy,seconds,limit,gain);
+    // Bound the loop gain even when the configured speed is very high.
+    double horizon=fmax(.06,delay+fmax(0,now-frame)+.04+.025*NeuralClamp(smoothing,0,.9));
+    s->rateX=NeuralBoxRate(x-.5,ex,raw.width,s->vx*seconds,pendingX,counts,
+                           horizon,limit,gain,&s->heldX,&s->budgetX);
+    s->rateY=NeuralBoxRate(y-.5,ey,raw.height,s->vy*seconds,pendingY,counts,
+                           horizon,limit,gain,&s->heldY,&s->budgetY);
     if (s->carryX*s->rateX<=0) s->carryX=0;
     if (s->carryY*s->rateY<=0) s->carryY=0;
 }
@@ -428,7 +449,11 @@ static inline bool NeuralDriveTick(NeuralDrive *s,double now,NeuralRelativeDelta
     double dt=fmin(elapsed,1.0/60)*NeuralClamp((.085-age)/.035,0,1);
     s->carryX+=s->rateX*dt;
     s->carryY+=s->rateY*dt;
+    s->carryX=NeuralClamp(s->carryX,-s->budgetX,s->budgetX);
+    s->carryY=NeuralClamp(s->carryY,-s->budgetY,s->budgetY);
     out->x=(int)trunc(s->carryX); out->y=(int)trunc(s->carryY);
+    s->budgetX-=fabs((double)out->x);
+    s->budgetY-=fabs((double)out->y);
     s->carryX-=out->x; s->carryY-=out->y;
     return true;
 }

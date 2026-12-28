@@ -16,18 +16,17 @@ static void testDrive(void) {
     assert(!s.vx && !s.vy);
     assert(NeuralDriveTick(&s,1.015,&d));
     NeuralDriveSample(&s,middle,middle,1.02,1.03,150,16,2,.5,1000,.035,true);
-    assert(near(s.rateX,288) && near(s.rateY,0));
-    assert(near(NeuralDriveRate(0,.5,.05,960,2),96));
-    assert(near(NeuralDriveRate(0,.5,0,960,2),0));
-    assert(NeuralDriveTick(&s,1.04,&d) && d.x>0 && !d.y);
-    assert(NeuralDriveTick(&s,1.05,&d) && d.x>0);
+    // A real velocity must not pull the reticle out of the box.
+    assert(near(s.vx,.5) && !s.rateX && !s.rateY);
+    assert(NeuralDriveTick(&s,1.04,&d) && !d.x && !d.y);
     NeuralDriveSample(&s,a,a,1.04,1.05,150,16,2,.5,1000,.035,true);
     assert(!s.vx && !s.carryX);
-    NeuralDriveSample(&s,start,middle,1.055,1.055,150,16,2,.5,1000,.035,true);
+    NeuralDriveSample(&s,start,start,1.055,1.055,150,16,2,.5,1000,.035,true);
+    assert(s.vx<0 && !s.rateX);
+    start.x-=.01;
+    NeuralDriveSample(&s,start,start,1.07,1.07,150,16,2,.5,1000,.035,true);
     assert(s.rateX<0);
-    assert(NeuralDriveTick(&s,1.06,&d) && d.x<0);
-    NeuralDriveSample(&s,start,middle,1.07,1.07,150,16,2,.5,1000,.035,true);
-    assert(!s.rateX && !s.rateY);
+    assert(NeuralDriveTick(&s,1.08,&d) && d.x<0);
     NeuralOverlayRect up=middle;
     up.y+=.02;
     NeuralDriveSample(&s,up,up,1.08,1.09,150,16,2,.5,1000,.035,true);
@@ -45,7 +44,7 @@ static void testDrive(void) {
     NeuralDriveSample(&s,middle,middle,2.05,2.06,150,16,2,.5,1000,.035,true);
     assert(!s.rateX);
     NeuralDriveSample(&s,middle,middle,2.075,2.085,150,16,2,.5,1000,.035,true);
-    assert(near(s.rateX,92.16));
+    assert(near(s.vx,.16) && !s.rateX);
     NeuralDriveSample(&s,middle,middle,2.10,2.11,150,16,2,.5,1000,.035,true);
     assert(!s.rateX);
     for (int fps=30;fps<=60;fps+=30) {
@@ -74,7 +73,36 @@ static void testDrive(void) {
     }
 }
 
+// Delayed video feedback from a stationary target above/below the reticle.
+static void testVerticalLock(int fps, int delayTicks, double ms, double cap) {
+    NeuralDrive drive={0};
+    NeuralOneEuro filter={0};
+    double error=.16;
+    int moves[360]={0};
+    for (int i=0;i<360;i++) {
+        double t=1+i/120.;
+        if (i>=delayTicks) error-=moves[i-delayTicks]/1000.;
+        if (i%(120/fps)==0) {
+            NeuralOverlayRect box={.4,.45-error,.2,.1};
+            NeuralOverlayRect filtered=NeuralFilterTarget(&filter,box,t,false);
+            NeuralDriveSample(&drive,box,filtered,t,t,ms,cap,4,.9,1000,.035,true);
+        }
+        NeuralRelativeDelta move;
+        assert(NeuralDriveTick(&drive,t+1./120,&move));
+        NeuralRecordMove(&drive,t+1./120,move);
+        moves[i]=move.y;
+        assert(!move.x && move.y>=0);
+        if (i>=120) assert(!move.y && fabs(error)<=.024);
+    }
+}
+
 int main(void) {
+    for (int fps=30;fps<=60;fps+=30)
+        for (int delay=4;delay<=10;delay+=3)
+            for (int ms=0;ms<=150;ms+=50) {
+                testVerticalLock(fps,delay,ms,70);
+                testVerticalLock(fps,delay,ms,160);
+            }
     testDrive();
     NeuralOverlayRect r;
     assert(NeuralOverlayAspectMatches(1920, 1080, 800, 450));
