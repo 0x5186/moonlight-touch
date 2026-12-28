@@ -295,7 +295,7 @@ typedef struct {
 typedef struct { int x,y; } NeuralRelativeDelta;
 
 static inline int NeuralRelativeAxis(double error, int maxStep, double gain, double retention,
-                                     double *filtered, double *residual) {
+                                     double travelLimit, double *filtered, double *residual) {
     // Drop stored motion immediately near center or when direction reverses.
     if (!isfinite(error) || fabs(error)<=.02) {
         *filtered=0; *residual=0;
@@ -306,6 +306,9 @@ static inline int NeuralRelativeAxis(double error, int maxStep, double gain, dou
         *filtered=0; *residual=0;
     }
     *filtered=retention*(*filtered)+(1-retention)*requested;
+    // Brake before quantization so smoothing cannot carry a large step
+    // through the center. Keep fractional counts for small corrections.
+    *filtered=NeuralClamp(*filtered,-travelLimit,travelLimit);
     double accumulated=*filtered+*residual;
     int delta=(int)trunc(NeuralClamp(accumulated,-maxStep,maxStep));
     *residual=NeuralClamp(accumulated-delta,-.999,.999);
@@ -324,14 +327,29 @@ static inline NeuralRelativeDelta NeuralRelativeMotionStepWithGain(NeuralRelativ
     int cap=(int)NeuralClamp(isfinite(maxStep)?maxStep:16,1,NeuralRelativeMaxStepLimit);
     double retention=NeuralClamp(isfinite(smoothingPercent)?smoothingPercent:50,0,90)/100;
     gain=NeuralClamp(isfinite(gain)?gain:2.0,1.0,4.0);
-    delta.x=NeuralRelativeAxis(errorX,cap,gain,retention,&state->filteredX,&state->residualX);
-    delta.y=NeuralRelativeAxis(errorY,cap,gain,retention,&state->filteredY,&state->residualY);
+    delta.x=NeuralRelativeAxis(errorX,cap,gain,retention,cap,&state->filteredX,&state->residualX);
+    // Error is measured in half-screen units. Limit Y independently of X.
+    double verticalLimit=fmin(cap,16*fabs(errorY));
+    delta.y=NeuralRelativeAxis(errorY,cap,gain,retention,verticalLimit,
+                               &state->filteredY,&state->residualY);
     return delta;
 }
 
 static inline NeuralRelativeDelta NeuralRelativeMotionStep(NeuralRelativeMotion *state,
         double errorX,double errorY,double maxStep,double smoothingPercent) {
     return NeuralRelativeMotionStepWithGain(state,errorX,errorY,maxStep,smoothingPercent,1.5);
+}
+
+// A lagging filter must never keep pulling past the measured vertical center.
+static inline NeuralOverlayRect NeuralBrakeVerticalTarget(NeuralOverlayRect raw,
+        NeuralOverlayRect filtered) {
+    double measured=raw.y+raw.height*.5-.5;
+    double offset=filtered.y+filtered.height*.5-.5;
+    double band=NeuralClamp(.12*raw.height,.01,.035);
+    if (fabs(measured)<=band || offset*measured<=0) offset=0;
+    else if (fabs(offset)>fabs(measured)) offset=measured;
+    filtered.y=.5+offset-filtered.height*.5;
+    return filtered;
 }
 
 // Screen coordinates in fractions of the video, positive right/down.

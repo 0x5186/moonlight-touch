@@ -1220,9 +1220,10 @@ static NSArray<NSNumber *> *NeuralValidatedPCKeys(id keys) {
         }
     }
     double ms=_trackingRelative ? NeuralPreferencePercent(@"NeuralVisualForecastMS",50) : 0;
-    BOOL continuous=_trackingRelative;
+    BOOL continuous=_trackingRelative && isfinite(ms) && ms>0;
+    if (!continuous && _driveTimer) resetMotion=YES;
     NeuralOverlayRect raw=NeuralMathRect(box);
-    if (!NeuralVisualBoxValid(raw) || (continuous && now-frame>.15)) {
+    if (!NeuralVisualBoxValid(raw) || (_trackingRelative && now-frame>.15)) {
         [self waitForTrackingAtTime:now];
         return;
     }
@@ -1249,6 +1250,7 @@ static NSArray<NSNumber *> *NeuralValidatedPCKeys(id keys) {
         [self beginDriveTimer];
     } else {
         [self stopDrive];
+        if (_trackingRelative) target=NeuralBrakeVerticalTarget(raw,target);
         CGRect content=CGRectIsEmpty(imageRect)?_detectionOverlay.bounds:imageRect;
         CGPoint point=CGPointMake(content.origin.x+(target.x+target.width/2)*content.size.width,
                                  content.origin.y+(1.0-(target.y+target.height/2))*content.size.height);

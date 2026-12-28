@@ -96,10 +96,36 @@ static void testVerticalLock(int fps, int delayTicks, double ms, double cap) {
     }
 }
 
+// Exercise the actual zero-anticipation path with delayed vertical feedback.
+static void testFrameFeedback(int counts, int delay, int direction) {
+    NeuralRelativeMotion motion={0};
+    NeuralOneEuro filter={0};
+    double error=.16*direction;
+    int moves[180]={0};
+    int last=0, reversals=0;
+    for (int i=0;i<180;i++) {
+        if (i>=delay) error-=moves[i-delay]/(double)counts;
+        NeuralOverlayRect box={.4,.45-error,.2,.1};
+        NeuralOverlayRect filtered=NeuralFilterTarget(&filter,box,1+i/60.,false);
+        NeuralOverlayRect target=NeuralBrakeVerticalTarget(box,filtered);
+        double y=1-2*target.y-target.height;
+        moves[i]=NeuralRelativeMotionStepWithGain(&motion,0,y,70,90,4).y;
+        if (moves[i]*last<0) reversals++;
+        if (moves[i]) last=moves[i];
+        if (i>=150) assert(!moves[i] && fabs(error)<=.013);
+    }
+    assert(reversals<=1);
+}
+
 int main(void) {
+    for (int counts=250;counts<=1000;counts*=2)
+        for (int delay=2;delay<=6;delay+=2) {
+            testFrameFeedback(counts,delay,1);
+            testFrameFeedback(counts,delay,-1);
+        }
     for (int fps=30;fps<=60;fps+=30)
         for (int delay=4;delay<=10;delay+=3)
-            for (int ms=0;ms<=150;ms+=50) {
+            for (int ms=50;ms<=150;ms+=50) {
                 testVerticalLock(fps,delay,ms,70);
                 testVerticalLock(fps,delay,ms,160);
             }
@@ -163,16 +189,16 @@ int main(void) {
     assert(d.x==0 && d.y==0);
     motion=(NeuralRelativeMotion){0};
     d=NeuralRelativeMotionStepWithGain(&motion,1,-1,40,0,2);
-    assert(d.x==40 && d.y==-40);
+    assert(d.x==40 && d.y==-16);
     d=NeuralRelativeMotionStepWithGain(&motion,1,-1,1000,0,4);
-    assert(d.x==160 && d.y==-160);
+    assert(d.x==160 && d.y==-16);
     motion=(NeuralRelativeMotion){0};
     d=NeuralRelativeMotionStepWithGain(&motion,1,-1,80,0,4);
-    assert(d.x==80 && d.y==-80); // Existing saved cap keeps its meaning.
+    assert(d.x==80 && d.y==-16);
     d=NeuralRelativeMotionStepWithGain(&motion,0,0,160,50,4);
     assert(d.x==0 && d.y==0);
     d=NeuralRelativeMotionStepWithGain(&motion,-1,1,160,50,4);
-    assert(d.x==-80 && d.y==80);
+    assert(d.x==-80 && d.y==16);
     assert(NeuralFollowTargetFPS(true,true,false)==60);
     assert(NeuralFollowTargetFPS(true,false,false)==0);
     assert(NeuralFollowTargetFPS(true,true,true)==0);
@@ -186,10 +212,10 @@ int main(void) {
     assert(!NeuralVideoOutputTimedOut(4,0,0));
     motion=(NeuralRelativeMotion){0};
     d=NeuralRelativeMotionStepWithGain(&motion,.1,-.1,40,0,2);
-    assert(d.x==8 && d.y==-8);
+    assert(d.x==8 && d.y==-1);
     motion=(NeuralRelativeMotion){0};
     d=NeuralRelativeMotionStepWithGain(&motion,.1,-.1,40,0,4);
-    assert(d.x==16 && d.y==-16);
+    assert(d.x==16 && d.y==-1);
     NeuralTrackContinuity hold={0};
     assert(!hold.hasLock && !hold.confirmed);
     assert(NeuralTrackingFrameFresh(1.3,1.0));
