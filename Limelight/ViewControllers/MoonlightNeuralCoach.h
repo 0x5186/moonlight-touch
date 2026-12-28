@@ -23,10 +23,8 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)acceptDecodedVideoFrame:(CVPixelBufferRef)buffer videoRect:(CGRect)videoRect sourceTime:(double)sourceTime;
 // The callback receives a point in the attached view's coordinate system.
 // Return NO if the stream or selected input destination is unavailable.
-// firstFrame resets the relative filter at the beginning of each new hold.
-@property(nonatomic,copy,nullable) BOOL (^driveHandler)(short dx,short dy);
 @property(nonatomic,copy,nullable) BOOL (^recoilHandler)(short verticalCounts);
-- (void)setCursorHandler:(BOOL (^ _Nullable)(CGPoint location, BOOL relative, BOOL firstFrame))handler;
+- (void)setCursorHandler:(BOOL (^ _Nullable)(CGPoint location, BOOL relative))handler;
 - (void)setTrackingEnabled:(BOOL)enabled relative:(BOOL)relative;
 // Only a live Sunshine companion can confirm a cached association.
 - (void)resumeSunshineHost:(NSString *)host certificate:(NSData *)certificate

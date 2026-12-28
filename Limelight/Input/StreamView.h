@@ -40,7 +40,7 @@
 // Absolute desktop pointer only. Reject points outside the video area.
 - (BOOL)sendNeuralCursorPoint:(CGPoint)location;
 // Explicit separate opt-in mode for a full-screen pointer-lock demo.
-- (BOOL)sendNeuralRelativeCursorPoint:(CGPoint)location reset:(BOOL)reset;
+- (BOOL)sendNeuralRelativeCursorPoint:(CGPoint)location;
 #endif
 
 @end

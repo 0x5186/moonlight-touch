@@ -223,9 +223,6 @@ static NSArray<NeuralDetectedObject *> *NeuralVisionAdvance(NeuralVisionBatch *b
 @property (nonatomic, copy) NSString *status;
 @property (nonatomic) CGRect roi;
 @property (nonatomic, strong) NeuralDetectedObject *trackedObject;
-@property (nonatomic, strong) NeuralDetectedObject *waitingObject;
-@property (nonatomic) CGRect trackedRect;
-@property (nonatomic) CGRect forecastRect;
 - (BOOL)isAlignedWithImageSize:(CGSize)imageSize imageRect:(CGRect)imageRect;
 @end
 
@@ -267,15 +264,12 @@ static NSArray<NeuralDetectedObject *> *NeuralVisionAdvance(NeuralVisionBatch *b
             CGContextRestoreGState(context);
         }
         for (NeuralDetectedObject *object in self.observations) {
-            // A retained last-known box is shown separately as a dashed wait,
-            // not re-presented as a fresh model detection.
-            if (object==self.waitingObject) continue;
             BOOL tracked=object==self.trackedObject;
             CGContextSaveGState(context);
             [(tracked?[UIColor colorWithRed:1 green:.67 blue:.15 alpha:1]:(object.visionEstimate?[UIColor colorWithRed:.35 green:.74 blue:1 alpha:1]:green)) setStroke];
             if (object.visionEstimate) { CGFloat dashes[]={4,3}; CGContextSetLineDash(context,0,dashes,2); }
             CGContextSetLineWidth(context,tracked?3.0:1.5);
-            CGRect box = tracked && !CGRectIsEmpty(self.trackedRect)?self.trackedRect:object.boundingBox;
+            CGRect box = object.boundingBox;
             NeuralOverlayRect rect;
             if (!NeuralOverlayProjectInRect(NeuralMathRect(box),NeuralMathRect(imageRect),&rect)) { CGContextRestoreGState(context); continue; }
             CGRect projected = CGRectMake(rect.x,rect.y,rect.width,rect.height);
@@ -289,38 +283,6 @@ static NSArray<NeuralDetectedObject *> *NeuralVisionAdvance(NeuralVisionBatch *b
             [[UIColor colorWithWhite:0 alpha:.75] setFill];
             CGContextFillRect(context, CGRectMake(x,y,labelWidth,size.height+4));
             [text drawInRect:CGRectMake(x+4,y+2,MAX(0,labelWidth-8),size.height) withAttributes:labelAttributes];
-        }
-        if (!CGRectIsEmpty(self.forecastRect)) {
-            NeuralOverlayRect rect;
-            if (NeuralOverlayProjectInRect(NeuralMathRect(self.forecastRect),NeuralMathRect(imageRect),&rect)) {
-                CGContextSaveGState(context);
-                [[UIColor colorWithRed:.75 green:.55 blue:1 alpha:.9] setStroke];
-                CGFloat dashes[]={3,4};
-                CGContextSetLineDash(context,0,dashes,2);
-                CGContextSetLineWidth(context,2.0);
-                CGContextStrokeRect(context,CGRectMake(rect.x,rect.y,rect.width,rect.height));
-                CGContextRestoreGState(context);
-                [@"Prévision" drawAtPoint:CGPointMake(rect.x,MAX(0,rect.y-14)) withAttributes:labelAttributes];
-            }
-        }
-        if (self.waitingObject && !CGRectIsEmpty(self.trackedRect)) {
-            NeuralOverlayRect rect;
-            if (NeuralOverlayProjectInRect(NeuralMathRect(self.trackedRect),NeuralMathRect(imageRect),&rect)) {
-                CGContextSaveGState(context);
-                [[UIColor colorWithRed:1 green:.67 blue:.15 alpha:.8] setStroke];
-                CGFloat dashes[]={5,4};
-                CGContextSetLineDash(context,0,dashes,2);
-                CGContextSetLineWidth(context,2.0);
-                CGContextStrokeRect(context,CGRectMake(rect.x,rect.y,rect.width,rect.height));
-                CGContextRestoreGState(context);
-                NSString *waiting=@"Attente";
-                CGSize size=[waiting sizeWithAttributes:labelAttributes];
-                CGFloat x=MIN(MAX(0,rect.x),MAX(0,width-size.width-8));
-                CGFloat y=MAX(0,rect.y-size.height-4);
-                [[UIColor colorWithWhite:0 alpha:.75] setFill];
-                CGContextFillRect(context,CGRectMake(x,y,size.width+8,size.height+4));
-                [waiting drawAtPoint:CGPointMake(x+4,y+2) withAttributes:labelAttributes];
-            }
         }
     }
     NSString *status = self.status ?: @"Neural";
@@ -631,7 +593,6 @@ static void NeuralM2PairTag(NSData *key,const char *label,uint8_t out[32]) {
 - (void)submitBuffer:(CVPixelBufferRef)buffer orientation:(CGImagePropertyOrientation)orientation direct:(BOOL)direct imageRect:(CGRect)imageRect sourceTime:(double)sourceTime pending:(BOOL)pending expectedGeneration:(NSUInteger)expectedGeneration arrived:(double)arrived;
 - (void)clearLatestFrameLocked;
 - (void)refreshDetectionOverlay;
-- (void)resetVisualForecast;
 - (void)updateDetectionOverlayTimer;
 - (void)updateM2Bridge;
 - (void)stopM2Bridge;
@@ -664,24 +625,14 @@ static NSArray<NSNumber *> *NeuralValidatedPCKeys(id keys) {
     NeuralDetectionOverlay *_detectionOverlay;
     NSTimer *_detectionOverlayTimer;
     UIButton *_trackingButton;
-    BOOL (^_cursorHandler)(CGPoint, BOOL, BOOL);
+    BOOL (^_cursorHandler)(CGPoint, BOOL);
     // Main-thread state. No tracking is armed by default or on resume.
     BOOL _trackingEnabled, _trackingRelative, _trackingHeld, _trackingLost;
     double _trackingStart, _lastTrackingFrame;
     NeuralDetectedObject *_lockedObject;
     NeuralTrackContinuity _trackingContinuity;
-    NeuralAntiShake _antiShake;
-    NeuralOneEuro _cameraFilter;
-    NeuralDrive _drive;
-    NSTimer *_driveTimer;
-    CGSize _driveSize;
-    CGRect _driveRect, _driveROI;
-    CGRect _trackingDisplayRect;
-    // Forecast history uses measured boxes only.
-    NeuralDetectedObject *_forecastPrevious;
-    double _forecastFrame, _forecastHorizon;
-    CGSize _forecastSize;
-    CGRect _forecastImageRect, _forecastROI, _forecastRect;
+    BOOL _refreshQueued;
+    double _commandAgeMS;
     // Main-thread bridge configuration and exclusive hold ownership.
     NSString *_m2Host;
     NSData *_m2Key;
@@ -785,7 +736,7 @@ static NSArray<NSNumber *> *NeuralValidatedPCKeys(id keys) {
     [self updateDetectionOverlayTimer];
 }
 
-- (void)setCursorHandler:(BOOL (^)(CGPoint, BOOL, BOOL))handler {
+- (void)setCursorHandler:(BOOL (^)(CGPoint, BOOL))handler {
     NSAssert(NSThread.isMainThread,@"Cursor callback must be configured on main thread");
     _cursorHandler=[handler copy];
 }
@@ -793,7 +744,6 @@ static NSArray<NSNumber *> *NeuralValidatedPCKeys(id keys) {
     NSAssert(NSThread.isMainThread,@"Tracking must be configured on main thread");
     [self stopM2Bridge];
     [self trackingReleased];
-    [self resetVisualForecast];
     // The hybrid experiment is strictly visual, never a cursor source.
     @synchronized(self) { if (_hybridMode) enabled=NO; }
     _trackingEnabled=enabled;
@@ -1030,7 +980,6 @@ static NSArray<NSNumber *> *NeuralValidatedPCKeys(id keys) {
     if (_trackingHeld || !_trackingEnabled || !_wanted || _state!=NeuralRunning || !_cursorHandler ||
         UIApplication.sharedApplication.applicationState!=UIApplicationStateActive) return NO;
     @synchronized (self) { if (_paused || !_accepting) return NO; }
-    [self resetVisualForecast];
     _trackingOwnerM2=m2;
     _trackingHeld=YES;
     _trackingLost=NO;
@@ -1038,58 +987,16 @@ static NSArray<NSNumber *> *NeuralValidatedPCKeys(id keys) {
     _lastTrackingFrame=0;
     _lockedObject=nil;
     _trackingContinuity=(NeuralTrackContinuity){0};
-    _antiShake=(NeuralAntiShake){0};
-    _trackingDisplayRect=CGRectZero;
     [_trackingButton setTitle:@"Attente" forState:UIControlStateNormal];
     _trackingButton.backgroundColor=[UIColor colorWithRed:.12 green:.43 blue:.75 alpha:.93];
     return YES;
 }
-- (void)stopDrive {
-    [_driveTimer invalidate];
-    _driveTimer=nil;
-    _drive=(NeuralDrive){0};
-    _forecastRect=CGRectZero;
-}
-
-- (void)driveTick {
-    double now=CACurrentMediaTime();
-    NeuralRelativeDelta d;
-    if (!_trackingHeld || !_trackingRelative || _trackingLost || _paused || !_wanted ||
-        !_trackingContinuity.confirmed || _state!=NeuralRunning ||
-        (_trackingOwnerM2 && (!_m2Connected || now-_m2Session.lastVerified>.16)) ||
-        ![_detectionOverlay isAlignedWithImageSize:_driveSize imageRect:_driveRect] ||
-        !NeuralDriveTick(&_drive,now,&d)) {
-        [self stopDrive];
-        return;
-    }
-    if (!self.driveHandler || !self.driveHandler((short)d.x,(short)d.y)) {
-        [self loseTracking];
-        return;
-    }
-    NeuralRecordMove(&_drive,now,d);
-}
-
-- (void)beginDriveTimer {
-    if (_driveTimer) return;
-    __weak MoonlightNeuralCoach *weakSelf=self;
-    _driveTimer=[NSTimer timerWithTimeInterval:1.0/120 repeats:YES block:^(NSTimer *timer) {
-        MoonlightNeuralCoach *coach=weakSelf;
-        if (coach) [coach driveTick];
-        else [timer invalidate];
-    }];
-    [NSRunLoop.mainRunLoop addTimer:_driveTimer forMode:NSRunLoopCommonModes];
-}
-
 - (void)trackingReleased {
-    [self stopDrive];
-    if (_trackingRelative) [self resetVisualForecast];
     _trackingOwnerM2=NO;
     _trackingHeld=NO;
     _trackingLost=NO;
     _lockedObject=nil;
     _trackingContinuity=(NeuralTrackContinuity){0};
-    _antiShake=(NeuralAntiShake){0};
-    _trackingDisplayRect=CGRectZero;
     _lastTrackingFrame=0;
     [_trackingButton setTitle:@"Suivre" forState:UIControlStateNormal];
     _trackingButton.backgroundColor=[UIColor colorWithWhite:.12 alpha:.88];
@@ -1097,83 +1004,35 @@ static NSArray<NSNumber *> *NeuralValidatedPCKeys(id keys) {
 // A failed destination or connection is a hard stop, unlike an empty
 // detection frame. The user must release the hold before retrying.
 - (void)loseTracking {
-    [self stopDrive];
-    if (_trackingRelative) [self resetVisualForecast];
     _trackingLost=YES;
     _lockedObject=nil;
     _trackingContinuity=(NeuralTrackContinuity){0};
-    _antiShake=(NeuralAntiShake){0};
-    _trackingDisplayRect=CGRectZero;
     [_trackingButton setTitle:@"Arrêt" forState:UIControlStateNormal];
 }
 - (void)waitForTrackingAtTime:(double)now {
-    [self stopDrive];
-    if (_trackingRelative) [self resetVisualForecast];
-    // Short gaps retain a matchable identity and the last display rectangle,
-    // but send absolutely no mouse events. After a longer gap the same
-    // held button waits for a new valid object near the region center.
-    _antiShake=(NeuralAntiShake){0};
-    NeuralTrackingMiss(&_trackingContinuity,now,.7);
+    // Preserve identity during brief gaps, never replay a command.
+    NeuralTrackingMiss(&_trackingContinuity,now,_trackingRelative ? .10 : .7);
     if (!_trackingContinuity.hasLock) {
         _lockedObject=nil;
-        _trackingDisplayRect=CGRectZero;
     }
     [_trackingButton setTitle:@"Attente" forState:UIControlStateNormal];
 }
-- (CGRect)visualForecastWithObjects:(NSArray<NeuralDetectedObject *> *)observations
-                             frame:(double)frame imageSize:(CGSize)imageSize imageRect:(CGRect)imageRect roi:(CGRect)roi hybrid:(BOOL)hybrid {
-    double ms=NeuralPreferencePercent(@"NeuralVisualForecastMS",50);
-    double now=CACurrentMediaTime();
-    if (_trackingEnabled || hybrid || !isfinite(ms) || ms<=0 ||
-        observations.count!=1 || !NeuralTrackingFrameFresh(now,frame) ||
-        now-frame>.15 || ![_detectionOverlay isAlignedWithImageSize:imageSize imageRect:imageRect]) {
-        [self resetVisualForecast];
-        return CGRectZero;
-    }
-    NeuralDetectedObject *object=observations.firstObject;
-    if (object.visionEstimate || !isfinite(object.confidence) || object.confidence<.5 ||
-        !NeuralVisualBoxValid(NeuralMathRect(object.boundingBox))) {
-        [self resetVisualForecast];
-        return CGRectZero;
-    }
-    if (!CGSizeEqualToSize(_forecastSize,imageSize) || !CGRectEqualToRect(_forecastImageRect,imageRect) ||
-        !CGRectEqualToRect(_forecastROI,roi) || _forecastHorizon!=ms)
-        [self resetVisualForecast];
-    if (frame==_forecastFrame) return _forecastRect;
-    _forecastRect=CGRectZero;
-    double horizon=ms;
-    NeuralOverlayRect future;
-    if (_forecastPrevious && [object.label isEqualToString:_forecastPrevious.label] &&
-        NeuralVisualProjectBox(NeuralMathRect(_forecastPrevious.boundingBox),NeuralMathRect(object.boundingBox),
-                               frame-_forecastFrame,horizon,&future))
-        _forecastRect=CGRectMake(future.x,future.y,future.width,future.height);
-    _forecastPrevious=object;
-    _forecastFrame=frame;
-    _forecastHorizon=ms;
-    _forecastSize=imageSize;
-    _forecastImageRect=imageRect;
-    _forecastROI=roi;
-    return _forecastRect;
-}
-
-// Update the command once per fresh measurement. The relative timer integrates it between samples.
-// There is no click or synthetic button press. Relative movement is a separate opt-in mode.
 - (void)updateTrackingWithObjects:(NSArray<NeuralDetectedObject *> *)objects
                              frame:(double)frame imageSize:(CGSize)imageSize imageRect:(CGRect)imageRect roi:(CGRect)roi {
-    if (!_trackingEnabled || !_trackingHeld || _trackingLost) return;
+    if (!_trackingEnabled || !_trackingHeld || _trackingLost || !_cursorHandler) return;
     if (UIApplication.sharedApplication.applicationState!=UIApplicationStateActive) {
         [self trackingReleased];
         return;
     }
     double now=CACurrentMediaTime();
-    if (!NeuralTrackingFrameFresh(now,frame) ||
+    if (!NeuralTrackingFrameFresh(now,frame) || (_trackingRelative && now-frame>.15) ||
         ![_detectionOverlay isAlignedWithImageSize:imageSize imageRect:imageRect]) {
         [self waitForTrackingAtTime:now];
         return;
     }
     if (frame<_trackingStart || frame<=_lastTrackingFrame) return;
     // Expire only an old association, never the active physical hold.
-    if (_trackingContinuity.hasLock && now-_trackingContinuity.lastSeen>.7)
+    if (_trackingContinuity.hasLock && now-_trackingContinuity.lastSeen>(_trackingRelative ? .10 : .7))
         [self waitForTrackingAtTime:now];
     _lastTrackingFrame=frame;
     NeuralDetectedObject *candidate=nil;
@@ -1200,81 +1059,27 @@ static NSArray<NSNumber *> *NeuralValidatedPCKeys(id keys) {
         return;
     }
     CGRect box=candidate.boundingBox;
-    BOOL resetMotion=!_trackingContinuity.confirmed;
-    if (_trackingRelative && _trackingContinuity.confirmed) {
-        if (frame-_trackingContinuity.lastSeen>.15 && !_antiShake.pendingFrame) {
-            _antiShake=(NeuralAntiShake){0};
-            resetMotion=YES;
-        } else {
-            NeuralMotionDecision decision=NeuralCheckMotion(&_antiShake,
-                NeuralMathRect(_lockedObject.boundingBox),NeuralMathRect(box),frame);
-            if (decision!=NeuralPredict) {
-                [self resetVisualForecast];
-                if (decision==NeuralSkipMotion) {
-                    [self stopDrive];
-                    _cameraFilter=(NeuralOneEuro){0};
-                    return;
-                }
-                resetMotion=YES;
-            }
-        }
-    }
-    double ms=_trackingRelative ? NeuralPreferencePercent(@"NeuralVisualForecastMS",50) : 0;
-    BOOL continuous=_trackingRelative && isfinite(ms) && ms>0;
-    if (!continuous && _driveTimer) resetMotion=YES;
-    NeuralOverlayRect raw=NeuralMathRect(box);
-    if (!NeuralVisualBoxValid(raw) || (_trackingRelative && now-frame>.15)) {
+    if (!NeuralVisualBoxValid(NeuralMathRect(box)) ||
+        (_trackingOwnerM2 && (!_m2Connected || now-_m2Session.lastVerified>.16))) {
         [self waitForTrackingAtTime:now];
         return;
     }
-    if (continuous && (!CGSizeEqualToSize(_driveSize,imageSize) ||
-        !CGRectEqualToRect(_driveRect,imageRect) || !CGRectEqualToRect(_driveROI,roi))) resetMotion=YES;
-    NeuralOverlayRect target=_trackingRelative ? NeuralFilterTarget(&_cameraFilter,raw,frame,resetMotion) : raw;
-    if (continuous) {
-        if (resetMotion) [self stopDrive];
-        _driveSize=imageSize; _driveRect=imageRect; _driveROI=roi;
-        BOOL reliable=!candidate.visionEstimate && isfinite(candidate.confidence) && candidate.confidence>=.5;
-        NeuralDriveSample(&_drive,raw,target,frame,now,ms,
-            NeuralPreferencePercent(@"NeuralRelativeMaxStep",16),
-            NeuralPreferencePercent(@"NeuralRelativeGain",200)/100,
-            NeuralPreferencePercent(@"NeuralRelativeSmoothing",50)/100,
-            NeuralPreferencePercent(@"NeuralCameraCounts",1000),
-            NeuralPreferencePercent(@"NeuralCameraDelay",35)/1000,reliable);
-        // The outline is a preview only. Screen edges never disable the velocity term.
-        _forecastRect=CGRectZero;
-        if (hypot(_drive.vx,_drive.vy)>.001) {
-            double lead=NeuralClamp(ms,0,150)/1000;
-            _forecastRect=CGRectMake(NeuralClamp(raw.x+_drive.vx*lead,0,1-raw.width),
-                                     NeuralClamp(raw.y-_drive.vy*lead,0,1-raw.height),raw.width,raw.height);
-        }
-        [self beginDriveTimer];
-    } else {
-        [self stopDrive];
-        if (_trackingRelative) target=NeuralBrakeVerticalTarget(raw,target);
-        CGRect content=CGRectIsEmpty(imageRect)?_detectionOverlay.bounds:imageRect;
-        CGPoint point=CGPointMake(content.origin.x+(target.x+target.width/2)*content.size.width,
-                                 content.origin.y+(1.0-(target.y+target.height/2))*content.size.height);
-        CGPoint inParent=[_detectionOverlay convertPoint:point toView:_detectionOverlay.superview];
-        if (!_cursorHandler || !_cursorHandler(inParent,_trackingRelative,resetMotion)) { [self loseTracking]; return; }
+    CGRect content=CGRectIsEmpty(imageRect)?_detectionOverlay.bounds:imageRect;
+    CGPoint point=CGPointMake(CGRectGetMinX(content)+CGRectGetMidX(box)*CGRectGetWidth(content),
+                              CGRectGetMinY(content)+(1-CGRectGetMidY(box))*CGRectGetHeight(content));
+    CGPoint inParent=[_detectionOverlay convertPoint:point toView:_detectionOverlay.superview];
+    if (!_cursorHandler(inParent,_trackingRelative)) {
+        [self loseTracking];
+        return;
     }
-    // Keep the lock and smoothed display anchored to the measurement.
-    NeuralOverlayRect blended=NeuralRectBlend(NeuralMathRect(_trackingDisplayRect),NeuralMathRect(box),.65);
-    _trackingDisplayRect=CGRectMake(blended.x,blended.y,blended.width,blended.height);
+    _commandAgeMS=(CACurrentMediaTime()-frame)*1000;
     _lockedObject=candidate;
     NeuralTrackingConfirm(&_trackingContinuity,frame);
     [_trackingButton setTitle:@"Relâcher" forState:UIControlStateNormal];
 }
 
-- (void)resetVisualForecast {
-    _forecastPrevious=nil;
-    _forecastFrame=0;
-    _forecastHorizon=0;
-    _forecastRect=CGRectZero;
-}
-
-
-// Poll only the latest finished result on the main thread: no queued UI
-// update per video frame, and no touches are intercepted by this overlay.
+// Coalesce main-thread work and read the newest result, never a queue of boxes.
+// The timer also refreshes idle/stale state. _lastTrackingFrame prevents repeats.
 - (void)refreshDetectionOverlay {
     NSAssert(NSThread.isMainThread, @"Overlay must render on main thread");
     if (!_detectionOverlay) return;
@@ -1288,10 +1093,6 @@ static NSArray<NSNumber *> *NeuralValidatedPCKeys(id keys) {
             _detectionOverlay.hidden = YES;
             _detectionOverlay.observations = @[];
             _detectionOverlay.trackedObject=nil;
-            _detectionOverlay.waitingObject=nil;
-            _detectionOverlay.trackedRect=CGRectZero;
-            _detectionOverlay.forecastRect=CGRectZero;
-            [self resetVisualForecast];
             _trackingButton.hidden=YES;
             [self trackingReleased];
             return;
@@ -1319,7 +1120,6 @@ static NSArray<NSNumber *> *NeuralValidatedPCKeys(id keys) {
     BOOL hybrid; @synchronized(self) { hybrid=_hybridMode; }
     if (!hybrid) [self updateTrackingWithObjects:observations frame:frame imageSize:imageSize imageRect:imageRect roi:roi];
     NeuralDetectedObject *confirmed=_trackingContinuity.confirmed?_lockedObject:nil;
-    NeuralDetectedObject *waiting=_trackingContinuity.hasLock && !_trackingContinuity.confirmed?_lockedObject:nil;
     if (_trackingHeld && !_trackingLost) {
         status=[status stringByAppendingString:confirmed?@" • suivi":@" • attente"];
     }
@@ -1329,15 +1129,10 @@ static NSArray<NSNumber *> *NeuralValidatedPCKeys(id keys) {
             pc=@"Recul actif";
         status=[NSString stringWithFormat:@"%@ • %@",pc,status];
     }
-    CGRect forecast=(_trackingRelative && !hybrid) ? _forecastRect :
-        [self visualForecastWithObjects:observations frame:frame imageSize:imageSize imageRect:imageRect roi:roi hybrid:hybrid];
-    if (!CGRectIsEmpty(forecast)) status=[status stringByAppendingString:(_trackingRelative ? @" • suivi prédictif" : @" • prévision visuelle")];
-    if (_driveTimer && confirmed)
-        status=[NSString stringWithFormat:@"X %+.0f Y %+.0f u/s • %@",_drive.rateX,_drive.rateY,status];
+    if (_trackingRelative && confirmed)
+        status=[NSString stringWithFormat:@"Image → commande %.0f ms • %@",_commandAgeMS,status];
     BOOL redraw = _detectionOverlay.hidden || _detectionOverlay.observations != observations ||
-                  !CGRectEqualToRect(_detectionOverlay.forecastRect,forecast) ||
-                  _detectionOverlay.trackedObject!=confirmed || _detectionOverlay.waitingObject!=waiting ||
-                  !CGRectEqualToRect(_detectionOverlay.trackedRect,_trackingDisplayRect) ||
+                  _detectionOverlay.trackedObject!=confirmed ||
                   !CGRectEqualToRect(_detectionOverlay.roi,roi) ||
                   !CGSizeEqualToSize(_detectionOverlay.imageSize,imageSize) ||
                   !CGRectEqualToRect(_detectionOverlay.imageRect,imageRect) ||
@@ -1345,9 +1140,6 @@ static NSArray<NSNumber *> *NeuralValidatedPCKeys(id keys) {
     if (redraw) {
         _detectionOverlay.observations = observations;
         _detectionOverlay.trackedObject=confirmed;
-        _detectionOverlay.waitingObject=waiting;
-        _detectionOverlay.trackedRect=_trackingDisplayRect;
-        _detectionOverlay.forecastRect=forecast;
         _detectionOverlay.roi=roi;
         _detectionOverlay.imageSize = imageSize;
         _detectionOverlay.imageRect = imageRect;
@@ -1371,10 +1163,6 @@ static NSArray<NSNumber *> *NeuralValidatedPCKeys(id keys) {
         _detectionOverlay.hidden = YES;
         _detectionOverlay.observations = @[];
         _detectionOverlay.trackedObject=nil;
-        _detectionOverlay.waitingObject=nil;
-        _detectionOverlay.trackedRect=CGRectZero;
-        _detectionOverlay.forecastRect=CGRectZero;
-        [self resetVisualForecast];
         _trackingButton.hidden=YES;
         [self trackingReleased];
         return;
@@ -2014,6 +1802,14 @@ static NSArray<NSNumber *> *NeuralValidatedPCKeys(id keys) {
                             self->_detectorImageSize = imageSize;
                             self->_detectorAppliedROI=detectorROI;
                             self->_detectorError = nil;
+                            if (!hybrid && !self->_refreshQueued) {
+                                self->_refreshQueued=YES;
+                                dispatch_async(dispatch_get_main_queue(), ^{
+                                    @synchronized (self) { self->_refreshQueued=NO; }
+                                    if (self->_trackingRelative && self->_trackingHeld)
+                                        [self refreshDetectionOverlay];
+                                });
+                            }
                         } else if (detectorPerformed || loadFailed) {
                             self->_detectorErrors++;
                             self->_detectorError = detectorError.localizedDescription ?: @"Impossible de charger ou exécuter le modèle Core ML.";

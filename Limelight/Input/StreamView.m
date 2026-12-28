@@ -45,7 +45,6 @@ static const double X1_MOUSE_SPEED_DIVISOR = 2.5;
     NSMutableSet* keysDown;
     
     float streamAspectRatio;
-    NeuralRelativeMotion neuralRelativeMotion;
     
     // iOS 13.4 mouse support
     NSInteger lastMouseButtonMask;
@@ -690,9 +689,8 @@ static const double X1_MOUSE_SPEED_DIVISOR = 2.5;
     return LiSendMousePositionEvent(x,y,width,height)==0;
 }
 
-- (BOOL)sendNeuralRelativeCursorPoint:(CGPoint)location reset:(BOOL)reset {
+- (BOOL)sendNeuralRelativeCursorPoint:(CGPoint)location {
     NSAssert(NSThread.isMainThread, @"Cursor updates must run on main thread");
-    if (reset) neuralRelativeMotion=(NeuralRelativeMotion){0};
     if (!self.window || !isfinite(streamAspectRatio) || streamAspectRatio<=0 ||
         !isfinite(location.x) || !isfinite(location.y)) return NO;
     CGSize size=[self getVideoAreaSize];
@@ -702,15 +700,12 @@ static const double X1_MOUSE_SPEED_DIVISOR = 2.5;
                             self.bounds.origin.y+(self.bounds.size.height-size.height)/2,
                             size.width,size.height);
     if (!CGRectContainsPoint(video,location)) return NO;
-    // The full-screen remote demo's camera responds to relative counts.
-    // These are NOT absolute target coordinates or unscaled pixel distances.
-    double errorX=(location.x-CGRectGetMidX(video))/(size.width/2);
-    double errorY=(location.y-CGRectGetMidY(video))/(size.height/2);
     NSUserDefaults *defaults=NSUserDefaults.standardUserDefaults;
     double cap=[defaults objectForKey:@"NeuralRelativeMaxStep"]?[defaults doubleForKey:@"NeuralRelativeMaxStep"]:16;
-    double smooth=[defaults objectForKey:@"NeuralRelativeSmoothing"]?[defaults doubleForKey:@"NeuralRelativeSmoothing"]:50;
-    double gain=[defaults objectForKey:@"NeuralRelativeGain"]?[defaults doubleForKey:@"NeuralRelativeGain"]:200;
-    NeuralRelativeDelta delta=NeuralRelativeMotionStepWithGain(&neuralRelativeMotion,errorX,errorY,cap,smooth,gain/100.0);
+    double counts=[defaults objectForKey:@"NeuralCenterCounts"]?[defaults doubleForKey:@"NeuralCenterCounts"]:20;
+    NeuralRelativeDelta delta=NeuralCenterDelta((location.x-CGRectGetMidX(video))/size.width,
+                                               (location.y-CGRectGetMidY(video))/size.height,
+                                               counts,cap);
     if (!delta.x && !delta.y) return YES;
     return LiSendMouseMoveEvent((short)delta.x,(short)delta.y)==0;
 }

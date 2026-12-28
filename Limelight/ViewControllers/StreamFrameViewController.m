@@ -418,10 +418,6 @@ static BOOL NeuralIsDetectionAction(NSString *action) {
     }
     if (self.page==TouchMenuNeural) {
         return @[
-            [self group:@"Prévision · détection et suivi 3D" rows:@[
-                [self slider:@"NeuralVisualForecastMS" title:@"Anticipation" detail:@"La vitesse de la cible pilote la souris entre les images. À 0 ms, suivi sans anticipation." min:0 max:150 step:10 fallback:50 unit:@" ms"],
-                [self slider:@"NeuralCameraCounts" title:@"Compensation caméra" detail:@"Estimation en unités de souris pour traverser l’image. 0 désactive la compensation." min:0 max:4000 step:50 fallback:1000 unit:@" unités"],
-                [self slider:@"NeuralCameraDelay" title:@"Délai caméra" detail:@"Temps estimé entre une commande et son effet visible sur le flux." min:0 max:150 step:5 fallback:35 unit:@" ms"]]],
             [self group:@"Source vidéo · bêta" rows:@[
                 [self item:@"neuralDirectToggle" title:[NSUserDefaults.standardUserDefaults boolForKey:@"NeuralDirectDecoder"]?@"Décodeur direct : activé au prochain stream":@"Décodeur direct : désactivé" detail:@"VideoToolbox local (H.264 / HEVC SDR). Déconnecte puis reconnecte le stream pour appliquer. ReplayKit reste disponible." kind:@"link"]]],
             [self group:@"Zone de détection" rows:@[
@@ -430,9 +426,8 @@ static BOOL NeuralIsDetectionAction(NSString *action) {
                 [self item:@"neuralTrack30" title:@"Suivi du curseur absolu" detail:@"Pour le bureau : direct jusqu’à 60 i/s ou ReplayKit 30 i/s. Maintiens Suivre. Aucun clic." kind:@"link"]]],
             [self group:@"Démo 3D personnelle · caméra relative" rows:@[
                 [self item:@"neuralRelative30" title:@"Activer le suivi relatif 3D" detail:@"Lance la détection Core ML et le suivi à la souris. Maintiens Suivre ou une touche PC." kind:@"link"],
-                [self slider:@"NeuralRelativeMaxStep" title:@"Déplacement maximal" detail:@"Avec anticipation, 16 correspond à 960 unités/s maximum par axe." min:1 max:NeuralRelativeMaxStepLimit step:1 fallback:16 unit:@" unités"],
-                [self slider:@"NeuralRelativeGain" title:@"Réactivité" detail:@"Augmente la correction pour un même écart. Garde la limite de déplacement." min:100 max:400 step:25 fallback:200 unit:@" %"],
-                [self slider:@"NeuralRelativeSmoothing" title:@"Lissage" detail:@"Plus élevé = mouvement plus progressif, mais plus lent à réagir." min:0 max:90 step:5 fallback:50 unit:@" %"]]],
+                [self slider:@"NeuralRelativeMaxStep" title:@"Déplacement maximal" detail:@"Limite par axe et par détection." min:1 max:NeuralRelativeMaxStepLimit step:1 fallback:16 unit:@" unités"],
+                [self slider:@"NeuralCenterCounts" title:@"Correction du centre" detail:@"Unités souris pour un écart de 10 % de l’image. Ajuste selon la sensibilité de la caméra." min:1 max:100 step:1 fallback:20 unit:@" unités"]]],
             [self group:@"Recul indépendant" rows:@[
                 [self item:@"NeuralRecoilEnabled" title:@"Activer le recul" detail:@"Maintiens la touche de recul pour déplacer la souris, même sans suivi ni détection. Relâche pour arrêter." kind:@"switch"],
                 [self slider:@"NeuralRecoilRate" title:@"Correction verticale" detail:@"Positif vers le bas, négatif vers le haut. Zéro coupe le mouvement." min:-600 max:600 step:10 fallback:120 unit:@" unités/s"]]],
@@ -1222,15 +1217,6 @@ static BOOL NeuralIsDetectionAction(NSString *action) {
 #if !TARGET_OS_TV
     [_neuralCoach attachDetectionOverlayToView:self.view];
     __weak StreamFrameViewController *weakNeuralSelf=self;
-    _neuralCoach.driveHandler=^BOOL(short dx,short dy) {
-        StreamFrameViewController *owner=weakNeuralSelf;
-        if (!owner || !owner->_neuralStreamReady || owner->_touchStreamEnded ||
-            owner->_touchSettingsNavigation || owner.presentedViewController ||
-            UIApplication.sharedApplication.applicationState!=UIApplicationStateActive ||
-            !owner.view.window || owner.navigationController.topViewController!=owner ||
-            !owner->_streamView.window || (owner->_scrollView && fabs(owner->_scrollView.zoomScale-1)>.001)) return NO;
-        return (!dx && !dy) || LiSendMouseMoveEvent(dx,dy)==0;
-    };
     _neuralCoach.recoilHandler=^BOOL(short dy) {
         StreamFrameViewController *owner=weakNeuralSelf;
         if (!owner || !owner->_neuralStreamReady || owner->_touchStreamEnded ||
@@ -1240,7 +1226,7 @@ static BOOL NeuralIsDetectionAction(NSString *action) {
             !owner->_streamView.window) return NO;
         return !dy || LiSendMouseMoveEvent(0,dy)==0;
     };
-    [_neuralCoach setCursorHandler:^BOOL(CGPoint point, BOOL relative, BOOL firstFrame) {
+    [_neuralCoach setCursorHandler:^BOOL(CGPoint point, BOOL relative) {
         StreamFrameViewController *strongSelf=weakNeuralSelf;
         if (!strongSelf || !strongSelf->_neuralStreamReady || strongSelf->_touchStreamEnded ||
             strongSelf->_touchSettingsNavigation || strongSelf.presentedViewController ||
@@ -1251,7 +1237,7 @@ static BOOL NeuralIsDetectionAction(NSString *action) {
         if (relative) {
             // A zoomed/panned view is not a reliable full-screen camera reference.
             if (strongSelf->_scrollView && fabs(strongSelf->_scrollView.zoomScale-1.0)>0.001) return NO;
-            return [strongSelf->_streamView sendNeuralRelativeCursorPoint:streamPoint reset:firstFrame];
+            return [strongSelf->_streamView sendNeuralRelativeCursorPoint:streamPoint];
         }
         return [strongSelf->_streamView sendNeuralCursorPoint:streamPoint];
     }];
